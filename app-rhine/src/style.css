@@ -3012,11 +3012,6 @@ body.rhine-night .p-search-row input {
   color: #252820;
   background: #e0dcd3;
 }
-/* 歌词模式下频谱头部那个开关藏起来（顶部工具栏已经有一个） */
-.song-viz.lyric-mode .song-viz-head .view-toggle {
-  display: none;
-}
-
 /* ---------- 歌词滚动列表 ---------- */
 .lyric-scroll {
   position: absolute;

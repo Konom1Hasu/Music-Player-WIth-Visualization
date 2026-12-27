@@ -3185,7 +3185,6 @@ export function songDetailMarkup(index: number): string {
   <div class="song-viz${detailView === "lyric" ? " lyric-mode" : " viz-mode"}" data-song-id="${empty ? "" : esc(s!.id)}">
     <div class="song-viz-head">
       <span class="panel-label">SPECTRUM / 实时频谱</span>
-      ${empty ? "" : detailViewToggleMarkup()}
     </div>
     <div class="song-viz-body">
       <canvas id="p-detail-spectrum" width="${Math.round(636 * 1.5)}" height="${Math.round(477 * 1.5)}" aria-hidden="true"></canvas>
