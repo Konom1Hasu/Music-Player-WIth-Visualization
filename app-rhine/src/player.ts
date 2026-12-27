@@ -2172,28 +2172,29 @@ async function runPcmDecode(s: Song, token: number) {
    滑块键、范围、默认值与换算全部照 SelfMusic mainwindow 的「可视化调节」面板
    （在 selfmusic-spectrum.ts 里与那边逐项对齐：SELFMUSIC_SLIDER_* 与 smSliderPatch）。
    当前值存 localStorage；拖动时经 setSmDisplayValue → 引擎 setDisplayParams 实时生效。
-   ★ 存储格式 v15（2026-12-27）：{ v: 15, values: {…16 项} }。v15 消除 LOW→MID 包络上被硬切出的梳子齿断层：
-     关掉制造断层的 peakExpand/valleyKeep 分离（peakExpand 1.08→1.0、valleyKeep 0.94→1.0、
-     expandRadius 3→2 内部参数非滑块项），启用 spreadPasses 1（smooth 0→1）让峰肩自然连贯，
-     并微调 release（0.94→0.89）、steepq（118→122，contrast 1.18→1.22 / steep 0.18→0.22）、
-     knee（86→84）保留利落峰尖；
-     旧档（v1~v14）不再沿用，一次性升级为当前出厂档并写回 v15。
-     v1 = 无版本戳的裸对象（v2.7.5 及更早写下的档）；v2~v14 为历次出厂档迭代。
-     版本戳 ≠ v15 → **不再沿用**（含 v1~v14 的旧档），一次性升级为当前出厂档并写回 v15；
-     v15 档按原样读回，用户此后自己调出的值不会再被迁移（下次出厂档变更升版本号时再覆盖）。 */
+   ★ 存储格式 v16（2026-12-27）：{ v: 16, values: {…16 项} }。v16 恢复干脆回落、尖利峰顶与增强音色区分敏感度：
+     恢复 release 0.94（release 89→94）让回落更干脆；关掉额外横向铺散 spreadPasses 0（smooth 1→0）避免峰顶被磨圆；
+     抬高 knee 0.88（knee 84→88）与 steepq 126（contrast 1.22→1.26 / steep 0.22→0.26）推迟软膝压肩、保留峰尖且无毛刺；
+     拉满 timbre 1.00（timbre 95→100）并下调内部参数 timbreFloor 0.25→0.16、timbrePow 1.40→1.20 提升中低段音色敏感与区分度，
+     微抬 tintAmp 0.07→0.10（tint 7→10）温和增强纯音着色区分；
+     peakExpand 1.0 / valleyKeep 1.0 / expandRadius 2 / detail 0.0 保持不变以防毛刺/断层；
+     旧档（v1~v15）不再沿用，一次性升级为当前出厂档并写回 v16。
+     v1 = 无版本戳的裸对象（v2.7.5 及更早写下的档）；v2~v15 为历次出厂档迭代。
+     版本戳 ≠ v16 → **不再沿用**（含 v1~v15 的旧档），一次性升级为当前出厂档并写回 v16；
+     v16 档按原样读回，用户此后自己调出的值不会再被迁移（下次出厂档变更升版本号时再覆盖）。 */
 const LS_SM_DISPLAY = "rhine-sm-display";
-const SM_STORE_VERSION = 15;
+const SM_STORE_VERSION = 16;
 const SM_KEYS = Object.keys(SELFMUSIC_SLIDER_DEFAULTS) as SmSliderKey[];
 let smDisplayValues: Record<SmSliderKey, number> = { ...SELFMUSIC_SLIDER_DEFAULTS };
 
-/** 存档写回（当前 SM_STORE_VERSION 格式，现为 v15） */
+/** 存档写回（当前 SM_STORE_VERSION 格式，现为 v16） */
 function persistSmDisplayValues(v: Record<SmSliderKey, number>) {
   try {
     localStorage.setItem(LS_SM_DISPLAY, JSON.stringify({ v: SM_STORE_VERSION, values: v }));
   } catch { /* ignore */ }
 }
 /** 读存储（脏值逐键回落默认，并按滑块范围夹住）。
-    ★ 版本戳 ≠ v15 的旧档（含 v1 无版本戳裸对象）、或损坏档 → 不沿用：直接以当前出厂档收尾并写回 v15
+    ★ 版本戳 ≠ v16 的旧档（含 v1 无版本戳裸对象）、或损坏档 → 不沿用：直接以当前出厂档收尾并写回 v16
     （见上方说明）。无键（从未存过）→ 只返回默认，不写。 */
 export function readSmDisplayValues(): Record<SmSliderKey, number> {
   const out = { ...SELFMUSIC_SLIDER_DEFAULTS };
