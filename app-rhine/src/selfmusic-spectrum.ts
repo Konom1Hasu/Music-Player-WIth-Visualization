@@ -127,7 +127,7 @@ export interface SelfMusicDisplayParams {
 export const SELFMUSIC_DISPLAY_DEFAULTS: SelfMusicDisplayParams = {
   headroom: 2.45,
   tintAmp: 0.07,
-  surgeAmp: 0.90,
+  surgeAmp: 0.98,
   release: 0.92,
   contrast: 1.16,
   contrastFloor: 0.05,
@@ -135,7 +135,7 @@ export const SELFMUSIC_DISPLAY_DEFAULTS: SelfMusicDisplayParams = {
   peakExpand: 1.0,
   valleyKeep: 1.0,
   expandRadius: 2,
-  tilt: 0.20,
+  tilt: 0.28,
   spreadPasses: 0,
   knee: 0.84,
   kneeWidth: 0.48,
@@ -146,12 +146,12 @@ export const SELFMUSIC_DISPLAY_DEFAULTS: SelfMusicDisplayParams = {
   detailHi: 1.12,
   leftPump: 0.52,
   leftPumpDecay: 10.0,
-  bandAgc: 1.0,
-  agcFrom: 0.46,
+  bandAgc: 0.72,
+  agcFrom: 0.48,
   agcSlow: 0.015,
-  agcMax: 4.0,
-  rightHf: 0.48,
-  rightFrom: 0.62,
+  agcMax: 2.8,
+  rightHf: 0.34,
+  rightFrom: 0.64,
   rightRamp: 14.0,
   shortSize: 512,
   timbre: 0.95,
@@ -223,14 +223,14 @@ export const SELFMUSIC_SLIDER_DEFAULTS: Record<SmSliderKey, number> = {
   detail: 0,
   leftpump: 52,
   head: 245,
-  right: 48,
-  agc: 100,
+  right: 34,
+  agc: 72,
   steepq: 116,
-  tilt: 20,
+  tilt: 28,
   timbre: 95,
   tint: 7,
   expanda: 100,
-  surge: 90,
+  surge: 98,
   release: 92,
   valley: 100,
   idle: 1,
@@ -1194,7 +1194,7 @@ export class SelfSpectrumEngine {
       const hiW = Math.max(0, Math.min(1, (u - 0.35) / 0.45));
       const secPeak = Math.max(0, this.emphasis[i] - 1.0) * (0.35 + 0.65 * this.tonal[i]);
       const headroomRoom = shaped[i] < 0.75 ? 1.0 : Math.max(0.0, (1.0 - shaped[i]) / 0.25);
-      const hiLift = 1.0 + hiW * headroomRoom * (0.05 * macroT + 0.20 * secPeak);
+      const hiLift = 1.0 + hiW * headroomRoom * (0.03 * macroT + 0.14 * secPeak);
       shaped[i] *= macroGain * hiLift;
     }
     if (this.rightHf > 0.0) {
