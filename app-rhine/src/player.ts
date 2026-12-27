@@ -2172,29 +2172,28 @@ async function runPcmDecode(s: Song, token: number) {
    滑块键、范围、默认值与换算全部照 SelfMusic mainwindow 的「可视化调节」面板
    （在 selfmusic-spectrum.ts 里与那边逐项对齐：SELFMUSIC_SLIDER_* 与 smSliderPatch）。
    当前值存 localStorage；拖动时经 setSmDisplayValue → 引擎 setDisplayParams 实时生效。
-   ★ 存储格式 v14（2026-12-27）：{ v: 14, values: {…16 项} }。v14 在保留左侧起伏与窄峰基础上，
-     温和开启 expandRadius=3 的峰谷分离并适度抬升中高频次级音色峰，使画面多独立出 1~2 个主峰：
-     surgeAmp（1.04→1.00）、peakExpand（1.0→1.08）、valleyKeep（1.0→0.94）、
-     expandRadius（2→3，内部参数，非滑块项、不入存档）、tilt（0.28→0.24）、bandAgc（0.72→0.78）、
-     agcMax（2.8→3.2，内部参数，非滑块项）；
-     同版本代码另将 compute 第 7 步 hiLift 的 secPeak 系数由 0.14 调为 0.22（代码常量，非滑块项，不随存档版本迁移）；
-     旧档（v1~v13）不再沿用，一次性升级为当前出厂档并写回 v14。
-     v1 = 无版本戳的裸对象（v2.7.5 及更早写下的档）；v2~v13 为历次出厂档迭代。
-     版本戳 ≠ v14 → **不再沿用**（含 v1~v13 的旧档），一次性升级为当前出厂档并写回 v14；
-     v14 档按原样读回，用户此后自己调出的值不会再被迁移（下次出厂档变更升版本号时再覆盖）。 */
+   ★ 存储格式 v15（2026-12-27）：{ v: 15, values: {…16 项} }。v15 消除 LOW→MID 包络上被硬切出的梳子齿断层：
+     关掉制造断层的 peakExpand/valleyKeep 分离（peakExpand 1.08→1.0、valleyKeep 0.94→1.0、
+     expandRadius 3→2 内部参数非滑块项），启用 spreadPasses 1（smooth 0→1）让峰肩自然连贯，
+     并微调 release（0.94→0.89）、steepq（118→122，contrast 1.18→1.22 / steep 0.18→0.22）、
+     knee（86→84）保留利落峰尖；
+     旧档（v1~v14）不再沿用，一次性升级为当前出厂档并写回 v15。
+     v1 = 无版本戳的裸对象（v2.7.5 及更早写下的档）；v2~v14 为历次出厂档迭代。
+     版本戳 ≠ v15 → **不再沿用**（含 v1~v14 的旧档），一次性升级为当前出厂档并写回 v15；
+     v15 档按原样读回，用户此后自己调出的值不会再被迁移（下次出厂档变更升版本号时再覆盖）。 */
 const LS_SM_DISPLAY = "rhine-sm-display";
-const SM_STORE_VERSION = 14;
+const SM_STORE_VERSION = 15;
 const SM_KEYS = Object.keys(SELFMUSIC_SLIDER_DEFAULTS) as SmSliderKey[];
 let smDisplayValues: Record<SmSliderKey, number> = { ...SELFMUSIC_SLIDER_DEFAULTS };
 
-/** 存档写回（当前 SM_STORE_VERSION 格式，现为 v14） */
+/** 存档写回（当前 SM_STORE_VERSION 格式，现为 v15） */
 function persistSmDisplayValues(v: Record<SmSliderKey, number>) {
   try {
     localStorage.setItem(LS_SM_DISPLAY, JSON.stringify({ v: SM_STORE_VERSION, values: v }));
   } catch { /* ignore */ }
 }
 /** 读存储（脏值逐键回落默认，并按滑块范围夹住）。
-    ★ 版本戳 ≠ v14 的旧档（含 v1 无版本戳裸对象）、或损坏档 → 不沿用：直接以当前出厂档收尾并写回 v14
+    ★ 版本戳 ≠ v15 的旧档（含 v1 无版本戳裸对象）、或损坏档 → 不沿用：直接以当前出厂档收尾并写回 v15
     （见上方说明）。无键（从未存过）→ 只返回默认，不写。 */
 export function readSmDisplayValues(): Record<SmSliderKey, number> {
   const out = { ...SELFMUSIC_SLIDER_DEFAULTS };
