@@ -2172,26 +2172,27 @@ async function runPcmDecode(s: Song, token: number) {
    滑块键、范围、默认值与换算全部照 SelfMusic mainwindow 的「可视化调节」面板
    （在 selfmusic-spectrum.ts 里与那边逐项对齐：SELFMUSIC_SLIDER_* 与 smSliderPatch）。
    当前值存 localStorage；拖动时经 setSmDisplayValue → 引擎 setDisplayParams 实时生效。
-   ★ 存储格式 v12（2026-12-27）：{ v: 12, values: {…16 项} }。v12 收窄上顶峰左右宽度：
-     提高 headroom（2.45→2.65），收敛 surgeAmp（0.98→0.84）与 leftPumpDecay（10.0→6.5），
-     温和提高 steepq（contrast 1.16→1.24、steep 0.16→0.24）与 knee（0.84→0.80）肩部压降梯度；
-     旧档（v1~v11）不再沿用，一次性升级为当前出厂档并写回 v12。
-     v1 = 无版本戳的裸对象（v2.7.5 及更早写下的档）；v2~v11 为历次出厂档迭代。
-     版本戳 ≠ v12 → **不再沿用**（含 v1~v11 的旧档），一次性升级为当前出厂档并写回 v12；
-     v12 档按原样读回，用户此后自己调出的值不会再被迁移动到（下次出厂档变更升版本号时再覆盖）。 */
+   ★ 存储格式 v13（2026-12-27）：{ v: 13, values: {…16 项} }。v13 恢复左侧起伏与干脆涨落：
+     回调 headroom（2.65→2.35），抬高 surgeAmp（0.84→1.04）、leftPump（0.52→0.58）、
+     release（0.92→0.94）、knee（0.80→0.86）并微调 steepq（contrast 1.24→1.18、steep 0.24→0.18），
+     保留 leftPumpDecay 6.5 的窄峰；
+     旧档（v1~v12）不再沿用，一次性升级为当前出厂档并写回 v13。
+     v1 = 无版本戳的裸对象（v2.7.5 及更早写下的档）；v2~v12 为历次出厂档迭代。
+     版本戳 ≠ v13 → **不再沿用**（含 v1~v12 的旧档），一次性升级为当前出厂档并写回 v13；
+     v13 档按原样读回，用户此后自己调出的值不会再被迁移动到（下次出厂档变更升版本号时再覆盖）。 */
 const LS_SM_DISPLAY = "rhine-sm-display";
-const SM_STORE_VERSION = 12;
+const SM_STORE_VERSION = 13;
 const SM_KEYS = Object.keys(SELFMUSIC_SLIDER_DEFAULTS) as SmSliderKey[];
 let smDisplayValues: Record<SmSliderKey, number> = { ...SELFMUSIC_SLIDER_DEFAULTS };
 
-/** 存档写回（当前 SM_STORE_VERSION 格式，现为 v12） */
+/** 存档写回（当前 SM_STORE_VERSION 格式，现为 v13） */
 function persistSmDisplayValues(v: Record<SmSliderKey, number>) {
   try {
     localStorage.setItem(LS_SM_DISPLAY, JSON.stringify({ v: SM_STORE_VERSION, values: v }));
   } catch { /* ignore */ }
 }
 /** 读存储（脏值逐键回落默认，并按滑块范围夹住）。
-    ★ 版本戳 ≠ v12 的旧档（含 v1 无版本戳裸对象）、或损坏档 → 不沿用：直接以当前出厂档收尾并写回 v12
+    ★ 版本戳 ≠ v13 的旧档（含 v1 无版本戳裸对象）、或损坏档 → 不沿用：直接以当前出厂档收尾并写回 v13
     （见上方说明）。无键（从未存过）→ 只返回默认，不写。 */
 export function readSmDisplayValues(): Record<SmSliderKey, number> {
   const out = { ...SELFMUSIC_SLIDER_DEFAULTS };
