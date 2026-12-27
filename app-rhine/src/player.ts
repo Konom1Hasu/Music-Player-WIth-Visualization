@@ -2172,26 +2172,24 @@ async function runPcmDecode(s: Song, token: number) {
    滑块键、范围、默认值与换算全部照 SelfMusic mainwindow 的「可视化调节」面板
    （在 selfmusic-spectrum.ts 里与那边逐项对齐：SELFMUSIC_SLIDER_* 与 smSliderPatch）。
    当前值存 localStorage；拖动时经 setSmDisplayValue → 引擎 setDisplayParams 实时生效。
-   ★ 存储格式 v4（2026-12-27）：{ v: 4, values: {…16 项} }。v4 换了更薄且突出右侧
-     次级音色的出厂默认档；旧档（v1/v2/v3）不再沿用，一次性升级为当前出厂档并写回 v4。
-     v1 = 无版本戳的裸对象（v2.7.5 及更早写下的档）。它定格在**旧出厂档**上，会遮住
-     v2.7.6 起升级的「用户 SelfMusic 实测档」——面板里 12 项值与 SelfMusic 面板不符
-     （用户反馈"参数也要复刻"的实锤：rhine-sm-display 里是 knee78/detail50/timbre45…）。
-     版本戳 ≠ v4 → **不再沿用**，一次性升级为当前出厂档并写回 v4；v4 档按原样读回，
-     用户此后自己调出的值不会再被迁移动到。 */
+   ★ 存储格式 v5（2026-12-27）：{ v: 5, values: {…16 项} }。v5 换了中高频次级音色平衡
+     与轮廓尖化的出厂默认档；旧档（v1~v4）不再沿用，一次性升级为当前出厂档并写回 v5。
+     v1 = 无版本戳的裸对象（v2.7.5 及更早写下的档）；v2~v4 为历次出厂档迭代。
+     版本戳 ≠ v5 → **不再沿用**（含 v1~v4 的旧档），一次性升级为当前出厂档并写回 v5；
+     v5 档按原样读回，用户此后自己调出的值不会再被迁移动到（下次出厂档变更升版本号时再覆盖）。 */
 const LS_SM_DISPLAY = "rhine-sm-display";
-const SM_STORE_VERSION = 4;
+const SM_STORE_VERSION = 5;
 const SM_KEYS = Object.keys(SELFMUSIC_SLIDER_DEFAULTS) as SmSliderKey[];
 let smDisplayValues: Record<SmSliderKey, number> = { ...SELFMUSIC_SLIDER_DEFAULTS };
 
-/** 存档写回（当前 SM_STORE_VERSION 格式，现为 v4） */
+/** 存档写回（当前 SM_STORE_VERSION 格式，现为 v5） */
 function persistSmDisplayValues(v: Record<SmSliderKey, number>) {
   try {
     localStorage.setItem(LS_SM_DISPLAY, JSON.stringify({ v: SM_STORE_VERSION, values: v }));
   } catch { /* ignore */ }
 }
 /** 读存储（脏值逐键回落默认，并按滑块范围夹住）。
-    ★ 版本戳 ≠ v4 的旧档（含 v1 无版本戳裸对象）、或损坏档 → 不沿用：直接以当前出厂档收尾并写回 v4
+    ★ 版本戳 ≠ v5 的旧档（含 v1 无版本戳裸对象）、或损坏档 → 不沿用：直接以当前出厂档收尾并写回 v5
     （见上方说明）。无键（从未存过）→ 只返回默认，不写。 */
 export function readSmDisplayValues(): Record<SmSliderKey, number> {
   const out = { ...SELFMUSIC_SLIDER_DEFAULTS };

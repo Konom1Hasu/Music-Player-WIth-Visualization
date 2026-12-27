@@ -125,17 +125,17 @@ export interface SelfMusicDisplayParams {
  * 用户要求（2026-10-13）："我要参数，波形完全一致" —— 本档即"参数完全一致"的落点。
  */
 export const SELFMUSIC_DISPLAY_DEFAULTS: SelfMusicDisplayParams = {
-  headroom: 2.65,
+  headroom: 2.10,
   tintAmp: 0.16,
-  surgeAmp: 1.10,
-  release: 0.92,
-  contrast: 1.18,
+  surgeAmp: 0.68,
+  release: 0.90,
+  contrast: 1.14,
   contrastFloor: 0.05,
-  steep: 0.18,
-  peakExpand: 1.0,
-  valleyKeep: 1.0,
+  steep: 0.14,
+  peakExpand: 1.32,
+  valleyKeep: 0.80,
   expandRadius: 2,
-  tilt: 0.32,
+  tilt: 0.08,
   spreadPasses: 0,
   knee: 0.95,
   kneeWidth: 0.60,
@@ -144,19 +144,19 @@ export const SELFMUSIC_DISPLAY_DEFAULTS: SelfMusicDisplayParams = {
   detailSpan: 15,
   detailLo: 0.60,
   detailHi: 1.12,
-  leftPump: 0.52,
+  leftPump: 0.45,
   leftPumpDecay: 10.0,
   bandAgc: 1.0,
-  agcFrom: 0.52,
-  agcSlow: 0.012,
+  agcFrom: 0.22,
+  agcSlow: 0.025,
   agcMax: 8.0,
   rightHf: 0.85,
-  rightFrom: 0.58,
+  rightFrom: 0.52,
   rightRamp: 12.0,
   shortSize: 512,
   timbre: 0.95,
-  timbreFloor: 0.24,
-  timbrePow: 1.45,
+  timbreFloor: 0.22,
+  timbrePow: 1.35,
   idleBreathe: true,
   onsetAmp: 0.6,
   crestAmp: 0.85,
@@ -221,18 +221,18 @@ export const SELFMUSIC_SLIDER_DEFAULTS: Record<SmSliderKey, number> = {
   smooth: 0,
   knee: 95,
   detail: 0,
-  leftpump: 52,
-  head: 265,
+  leftpump: 45,
+  head: 210,
   right: 85,
   agc: 100,
-  steepq: 118,
-  tilt: 32,
+  steepq: 114,
+  tilt: 8,
   timbre: 95,
   tint: 16,
-  expanda: 100,
-  surge: 110,
-  release: 92,
-  valley: 100,
+  expanda: 132,
+  surge: 68,
+  release: 90,
+  valley: 80,
   idle: 1,
 };
 
@@ -1194,14 +1194,19 @@ export class SelfSpectrumEngine {
         if (detail > shaped[i]) shaped[i] = detail;
       }
     }
-    /* 宏观能量张力 + 右侧次级音色突出：只抬有音色/乐音支撑的峰，不抬平底噪 */
+    /* 宏观能量张力 + 中高频次级音色突出：只抬有音色/乐音支撑的峰，保持谷底薄而不糊 */
     const invB = 1.0 / Math.max(1, B - 1);
     for (let i = 0; i < B; i++) {
       const u = i * invB;
-      const hiW = Math.max(0, Math.min(1, (u - 0.45) / 0.55));
-      const secPeak = Math.max(0, this.emphasis[i] - 1.0) * (0.4 + 0.6 * this.tonal[i]);
-      const hiLift = 1.0 + hiW * (0.12 * macroT + 0.35 * secPeak);
-      shaped[i] *= macroGain * hiLift;
+      const midHiW = Math.max(0, Math.min(1, (u - 0.18) / 0.22));
+      const secPeak = Math.max(0, this.emphasis[i] - 1.0) * (0.35 + 0.65 * this.tonal[i]);
+      if (midHiW > 0 && shaped[i] > 0.02) {
+        const baseBoost = Math.pow(shaped[i], 0.72);
+        const lifted = shaped[i] + midHiW * (baseBoost - shaped[i]) * (0.45 + 0.55 * Math.min(1, secPeak));
+        shaped[i] = lifted * macroGain * (1.0 + midHiW * (0.08 * macroT + 0.35 * secPeak));
+      } else {
+        shaped[i] *= macroGain;
+      }
     }
 
     /* 8) 峰层 + 7 抽头 spread + 地板 +（左塔泵动）——全 f64 链，最后一次性 cast */
