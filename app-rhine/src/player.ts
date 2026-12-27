@@ -1058,11 +1058,11 @@ export function coverToolsMarkup(): string {
       刻意不做一键清空：副本删了就播不了，那是自毁。 */
 export function localAudioMarkup(): string {
   return (
-    `<label><div><strong>LOCAL AUDIO COPIES</strong><span>` +
-    `导入时固化进播放器的可播放副本，源文件夹删掉后仍能播。这里显示它占的盘` +
+    `<label><div><strong>LOCAL AUDIO CACHE</strong><span>` +
+    `保存在本地曲库中的音频副本，原缓存清理后仍可正常播放` +
     `</span></div>` +
     `<span id="local-audio-info" class="settings-value">读取中…</span>` +
-    `<button type="button" class="edit-mini" data-action="solidify-all" style="pointer-events:auto">补齐未固化的</button></label>`
+    `<button type="button" class="edit-mini" data-action="solidify-all" style="pointer-events:auto">补齐缺失副本</button></label>`
   );
 }
 /** 把"源还在、但还没固化"的 B 站曲目一次性补齐到播放器内部。
@@ -1070,10 +1070,10 @@ export function localAudioMarkup(): string {
 export async function solidifyAllMissing(): Promise<void> {
   const targets = songs.filter((s) => s.path && !s.localPath);
   if (!targets.length) {
-    toast("所有 B 站曲目都已固化在播放器内部");
+    toast("所有 B 站曲目均已就绪");
     return;
   }
-  toast(`正在固化 ${targets.length} 首…`);
+  toast(`正在处理 ${targets.length} 首…`);
   let ok = 0;
   let miss = 0;
   for (const s of targets) {
@@ -1081,8 +1081,8 @@ export async function solidifyAllMissing(): Promise<void> {
     else miss++;
   }
   notify();
-  if (miss) toast(`已固化 ${ok} 首；${miss} 首的源缓存已不在，无法再固化`);
-  else toast(`已固化 ${ok} 首，与源缓存解耦完成`);
+  if (miss) toast(`已补齐 ${ok} 首；${miss} 首原缓存已不存在`);
+  else toast(`已补齐 ${ok} 首`);
 }
 /** 填充 localAudioMarkup() 里那个占位（打开设置面板后异步取一次） */
 export async function fillLocalAudioInfo() {
@@ -1826,7 +1826,7 @@ export async function importBili() {
   /* ★ 提示必须写"请选择"：这一步会弹系统的文件夹选择框（主进程的 bili-scan），
      并不会自己去猜缓存目录。从前写的是"正在扫描 B 站缓存…"，
      用户会以为程序已经自己找到了，然后莫名其妙冒出个选文件夹的框。 */
-  toast("请选择 B 站缓存文件夹（含 entry.json 或 audio.m4s）");
+  toast("请选择 B 站缓存文件夹");
   let res: any;
   try {
     res = await desktop.scanBiliCache();
@@ -1844,7 +1844,7 @@ export async function importBili() {
   }
   const items = res.items || [];
   if (!items.length) {
-    toast("这个文件夹里没有识别到 B 站缓存（需要 entry.json 或 audio.m4s）");
+    toast("这个文件夹里没有识别到 B 站缓存");
     return;
   }
   let added = 0;
@@ -1852,8 +1852,7 @@ export async function importBili() {
      集合在循环里累积，同一个文件夹里出现两条同源记录也只进一条。 */
   const seen = existingKeys();
   let dup = 0;
-  let kept = 0;
-  toast(`正在把 ${items.length} 首缓存复制进曲库…`);
+  toast(`正在导入 ${items.length} 首曲目…`);
   for (const it of items) {
     const key = it.audioPath ? "bili:" + String(it.audioPath).toLowerCase() : "";
     if (key) {
@@ -1883,7 +1882,6 @@ export async function importBili() {
         /* ignore */
       }
     }
-    if (localPath) kept++;
     const song: Song = {
       id: uid(),
       /* ★ srcUrl 只放**长效**地址。
@@ -1910,11 +1908,9 @@ export async function importBili() {
   }
   notify();
   if (!currentId && songs.length) selectSong(songs[0].id);
-  const allKept = added > 0 && kept === added;
-  if (added && dup) toast(`B站缓存导入：新增 ${added} 首（已固化 ${kept} 份），跳过重复 ${dup} 首`);
-  else if (!added && dup) toast(`这些 B 站缓存已经在曲库里了（跳过重复 ${dup} 首）`);
-  else if (allKept) toast(`B站缓存导入：新增 ${added} 首，已全部固化进播放器内部（源文件夹删掉也能播）`);
-  else toast(`B站缓存导入：新增 ${added} 首（已固化 ${kept} 份，其余未固化）`);
+  if (added && dup) toast(`导入成功：新增 ${added} 首，跳过重复 ${dup} 首`);
+  else if (!added && dup) toast(`这些曲目已经在曲库里了（跳过重复 ${dup} 首）`);
+  else toast(`导入成功：新增 ${added} 首`);
 }
 
 /* ---------- UI（挂在 #stage 内，和终端共用一套网格与配色） ---------- */
@@ -2046,6 +2042,9 @@ function publishRefFrame(
   pk: Float32Array | null,
   gauges?: { kick: number; bass: number; vocal: number; cymbal: number } | null,
 ) {
+  /* 播放条缩略频谱自己留一份柱高：详情页卸载后 spectrum 置空，缩略条仍能继续画 */
+  if (miniBars.length !== h.length) miniBars = new Float32Array(h.length);
+  miniBars.set(h);
   if (!spectrum) return;
   spectrum.applyExternalBars(h, pk && pk.length ? pk : null, gauges || null);
 }
@@ -2087,7 +2086,9 @@ function smTickFrame() {
 }
 /** 切歌时把画面清零（等解码完成，避免上一首的波形滞留在屏幕上） */
 function zeroRefBars() {
+  miniBars.fill(0);
   spectrum?.resetPeaks();
+  paintTicks();
 }
 /* audioBytesOf 已经并进 readAudioBytes / acquireTrackBytes（见 §共享字节缓存）：
    解码与 blob 走同一次读盘，不再各读一遍。 */
@@ -2171,18 +2172,19 @@ async function runPcmDecode(s: Song, token: number) {
    滑块键、范围、默认值与换算全部照 SelfMusic mainwindow 的「可视化调节」面板
    （在 selfmusic-spectrum.ts 里与那边逐项对齐：SELFMUSIC_SLIDER_* 与 smSliderPatch）。
    当前值存 localStorage；拖动时经 setSmDisplayValue → 引擎 setDisplayParams 实时生效。
-   ★ 存储格式 v2（2026-10-14）：{ v: 2, values: {…16 项} }。
+   ★ 存储格式 v3（2026-12-27）：{ v: 3, values: {…16 项} }。v3 换了新的出厂默认档
+     （音色平衡与动态），v2 档与 v1 一样不再沿用，一次性升级为当前出厂档并写回 v3。
      v1 = 无版本戳的裸对象（v2.7.5 及更早写下的档）。它定格在**旧出厂档**上，会遮住
      v2.7.6 起升级的「用户 SelfMusic 实测档」——面板里 12 项值与 SelfMusic 面板不符
      （用户反馈"参数也要复刻"的实锤：rhine-sm-display 里是 knee78/detail50/timbre45…）。
-     读到 v1 → **不再沿用**，一次性升级为当前出厂档并写回 v2；v2 档按原样读回，
+     读到 v1/v2 → **不再沿用**，一次性升级为当前出厂档并写回 v3；v3 档按原样读回，
      用户此后自己调出的值不会再被迁移动到。 */
 const LS_SM_DISPLAY = "rhine-sm-display";
-const SM_STORE_VERSION = 2;
+const SM_STORE_VERSION = 3;
 const SM_KEYS = Object.keys(SELFMUSIC_SLIDER_DEFAULTS) as SmSliderKey[];
 let smDisplayValues: Record<SmSliderKey, number> = { ...SELFMUSIC_SLIDER_DEFAULTS };
 
-/** 存档写回（v2 格式） */
+/** 存档写回（v3 格式） */
 function persistSmDisplayValues(v: Record<SmSliderKey, number>) {
   try {
     localStorage.setItem(LS_SM_DISPLAY, JSON.stringify({ v: SM_STORE_VERSION, values: v }));
@@ -2279,6 +2281,8 @@ let vizLast = 0;
    挂在 rAF 上会被 16.7ms 的步长量化成 33ms，节拍就不对了。 */
 let vizTimer: ReturnType<typeof setTimeout> | null = null;
 let spectrum: Spectrum | null = null;
+/* 播放条缩略频谱的柱高缓存（与 spectrum 解耦：详情页卸载后照样有数据可画） */
+let miniBars = new Float32Array(96);
 /* 频谱加饰档位（v1.1，2026-11-14 用户："可视化似乎还有点薄"）。
    0 = 纯复刻（SelfMusic visualizer.py 直译，像素对拍用）
    1 = 加饰（默认：天际线 / 柱顶受光 / 双段辉光 / 槽位刻度 / 接地带）
@@ -2329,16 +2333,16 @@ function stopVizAnalysis() {
 /* 一个分析 tick：取时域 → 喂 SelfMusic 活路径 → 出图。 */
 function analysisTick() {
   vizTimer = null;
-  /* 没有画布（离开详情页后 disposeDetailViz 把 spectrum 放了）就别再重挂定时器：
-     否则一个 62Hz 的死循环会在后台一直空转。 */
-  if (!spectrum || !vizAnalysing()) return;
+  /* 详情页画布和播放条缩略频谱都没有了才停：只剩播放条时分析仍要继续喂 miniBars */
+  if ((!spectrum && !specEl) || !vizAnalysing()) return;
   /* ★ 门控必须认两条腿：PCM 活路径（smPcmState === "pcm" 且有 driver，不需要
      analyserNode）**或**流式 analyser。只认 analyserNode 会把可用的 PCM 路径
      一起门掉 —— 接管音频图失败时画面永远不动，而引擎其实一直在出数。 */
   if ((smPcmState === "pcm" && smDriver) || analyserNode) {
     smTickFrame();
   } else {
-    spectrum.decay();
+    spectrum?.decay();
+    for (let i = 0; i < miniBars.length; i++) miniBars[i] *= 0.9;
   }
   armVizAnalysis();
 }
@@ -2511,9 +2515,10 @@ async function ensureAnalyser(): Promise<AnalyserNode | null> {
      已经足够便宜，不需要再降频）。 */
 let tickLast = 0;
 function paintTicks(now = 0) {
-  if (!specEl || !spectrum) return;
+  if (!specEl) return;
   if (now) tickLast = now;
-  const bars = spectrum.levels;
+  const bars = spectrum ? spectrum.levels : miniBars;
+  if (!bars.length) return;
   const kids = specEl.children;
   const step = bars.length / kids.length;
   const vArr: number[] = [];
@@ -2559,9 +2564,21 @@ function vizFrame(ts: number) {
   if (spectrum) {
     if (!busy) spectrum.decay();
     spectrum.render(dt);
+  } else if (!busy) {
+    /* 详情页已收起：让缩略频谱的柱高按同样节奏回落 */
+    for (let i = 0; i < miniBars.length; i++) miniBars[i] *= 0.9;
   }
   armVizAnalysis();
   paintTicks(ts);
+  /* 暂停且没有详情画布时，缩略频谱已经落到底就停掉 rAF（省电） */
+  if (!busy && !spectrum) {
+    let mx = 0;
+    for (let i = 0; i < miniBars.length; i++) if (miniBars[i] > mx) mx = miniBars[i];
+    if (mx < 0.005) {
+      vizLast = 0;
+      return;
+    }
+  }
   /* 帧间隔分布：中位数与 p90 比"平均帧率"更能看出卡顿（探针用它判断是否真顺） */
   /* 活路径状态（v2.7.7）：mode=pcm 为正常，stream 为解码失败回退，wait 为解码中 */
   vizRaf = requestAnimationFrame(vizFrame);
@@ -2571,14 +2588,14 @@ function vizStop() {
   vizRaf = 0;
   stopVizAnalysis();
 }
-/** 离开详情页：把频谱实例与绘制/分析循环一起放掉。
+/** 离开详情页：只放掉详情页那一份频谱实例。
     ★ 精确名字（main.ts 那边按这个名调用）：disposeDetailViz。
     详情区每次重绘都会 new 一个 Spectrum 绑在新画布上，旧实例若不放手，
     rAF 与分析定时器会指着已经脱离文档的画布继续算 —— 等于离开页面后还在烧 CPU。
+    ★ 绘制/分析循环不再在这里停：播放条缩略频谱（miniBars）还要靠它继续画。
     这里只放"详情页这一份"：音频元素、AudioContext、引擎都保留，回详情页立刻能用。 */
 export function disposeDetailViz(): void {
   spectrum = null;
-  vizStop();
 }
 async function startViz() {
   const node = await ensureAnalyser();
@@ -3121,8 +3138,6 @@ function sourceLabel(s: Song): string {
     /* 源没了、固化副本也没有 —— 如实说"播不了"，别让它伪装成普通曲目，
        等用户点进去才吃到报错。 */
     if (s.missing) return "音源缺失";
-    /* 固化副本在库目录 = 与源缓存已解耦，源删了也照播 —— 值得如实标出来 */
-    if (s.localPath) return "B 站缓存 · 已存本地";
     return "B 站缓存";
   }
   const name = s.filePath || (s.file ? s.file.name : "");
@@ -3385,7 +3400,7 @@ async function reloadEmbeddedCover() {
   const s = songs[editIndex];
   if (!s) return;
   if (s.srcUrl) {
-    editStatus("这一首是 B 站缓存导入的，源文件是 m4s，读不到内嵌封面 —— 可以自己选一张图片当封面", "warn");
+    editStatus("B 站缓存曲目暂不支持读取内嵌封面，可以自己选一张图片", "warn");
     return;
   }
   editStatus("正在从音频文件里读封面…");
@@ -3554,7 +3569,7 @@ audio.addEventListener("error", async () => {
       /* B 站这一路走的是"读字节 → blob"，正常情况下不会因为协议被拦（file:// 已不用）。
          到这里还能报错，最可能的就是**副本本身坏了**（头没剥干净、副本被清掉）——
          所以直接重建副本、重读字节。 */
-      toast(`${name}${why}，正在重建可播放副本…`);
+      toast(`${name}播放异常，正在尝试修复…`);
       await ensurePlayableSource(s, true); // force = 强制重建
       if (currentId === s.id) {
         let blob = await blobUrlOf(s, true); // force：跳过本地副本，先从源缓存重建
@@ -4029,7 +4044,7 @@ async function loadLibraryWithRetry() {
     applyLibrary(first);
     return;
   }
-  toast("正在读取曲库…（曲库较大时第一次打开会慢一些）");
+  toast("正在读取曲库…");
   const second = await loadLibrary(30000);
   if (second.length) {
     applyLibrary(second);

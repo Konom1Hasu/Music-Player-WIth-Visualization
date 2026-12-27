@@ -125,17 +125,17 @@ export interface SelfMusicDisplayParams {
  * 用户要求（2026-10-13）："我要参数，波形完全一致" —— 本档即"参数完全一致"的落点。
  */
 export const SELFMUSIC_DISPLAY_DEFAULTS: SelfMusicDisplayParams = {
-  headroom: 3.0,
+  headroom: 1.65,
   tintAmp: 0.16,
   surgeAmp: 1.10,
-  release: 0.95,
+  release: 0.78,
   contrast: 1.14,
   contrastFloor: 0.05,
   steep: 0.14,
   peakExpand: 1.0,
   valleyKeep: 1.0,
   expandRadius: 2,
-  tilt: 0.39,
+  tilt: 0.18,
   spreadPasses: 0,
   knee: 0.95,
   kneeWidth: 0.60,
@@ -144,19 +144,19 @@ export const SELFMUSIC_DISPLAY_DEFAULTS: SelfMusicDisplayParams = {
   detailSpan: 15,
   detailLo: 0.60,
   detailHi: 1.12,
-  leftPump: 0.60,
+  leftPump: 0.35,
   leftPumpDecay: 10.0,
   bandAgc: 1.0,
-  agcFrom: 0.55,
-  agcSlow: 0.006,
+  agcFrom: 0.28,
+  agcSlow: 0.025,
   agcMax: 8.0,
-  rightHf: 0.80,
-  rightFrom: 0.68,
+  rightHf: 0.85,
+  rightFrom: 0.55,
   rightRamp: 12.0,
   shortSize: 512,
-  timbre: 0.93,
-  timbreFloor: 0.30,
-  timbrePow: 1.5,
+  timbre: 0.95,
+  timbreFloor: 0.20,
+  timbrePow: 1.2,
   idleBreathe: true,
   onsetAmp: 0.6,
   crestAmp: 0.85,
@@ -221,17 +221,17 @@ export const SELFMUSIC_SLIDER_DEFAULTS: Record<SmSliderKey, number> = {
   smooth: 0,
   knee: 95,
   detail: 0,
-  leftpump: 60,
-  head: 300,
-  right: 80,
+  leftpump: 35,
+  head: 165,
+  right: 85,
   agc: 100,
   steepq: 114,
-  tilt: 39,
-  timbre: 93,
+  tilt: 18,
+  timbre: 95,
   tint: 16,
   expanda: 100,
   surge: 110,
-  release: 95,
+  release: 78,
   valley: 100,
   idle: 1,
 };
@@ -369,6 +369,7 @@ export class SelfSpectrumEngine {
   private timbreEnv: Float32Array;     // f32（4 路）
   private emphasis: Float32Array;      // f32
   private rmsMa = 0;                   // Python float（f64）
+  private rmsSlow = 0;                 // 慢速 RMS：宏观能量张力（持续高能段落）
   private onset = 0;
   private bassMa = 0;
   private surge = 0;
@@ -435,6 +436,7 @@ export class SelfSpectrumEngine {
   private _fTint = 0.25;
   private _fContrast = 0.20;
   private _fRms = 0.10;
+  private _fRmsSlow = 0.015;
   private _fBass = 0.10;
   private _fPeak = 0.930;
   private _fAgc = 0.006;
@@ -671,6 +673,7 @@ export class SelfSpectrumEngine {
     this._fTint = 1.0 - Math.pow(0.75, r);
     this._fContrast = 1.0 - Math.pow(0.8, r);
     this._fRms = 1.0 - Math.pow(0.90, r);
+    this._fRmsSlow = 1.0 - Math.pow(0.985, r);
     this._fBass = 1.0 - Math.pow(0.90, r);
     this._fPeak = Math.pow(this.peakFall, r);
     this._fAgc = 1.0 - Math.pow(1.0 - Math.max(1e-6, Math.min(0.5, this.agcSlow)), r);
@@ -758,7 +761,7 @@ export class SelfSpectrumEngine {
     this.lastTimbre.vocal = 0; this.lastTimbre.cymbal = 0;
     this.emphasis.fill(1.0);
     this.timbreMa.fill(1e-6);
-    this.rmsMa = 0; this.onset = 0; this.bassMa = 0; this.surge = 0;
+    this.rmsMa = 0; this.rmsSlow = 0; this.onset = 0; this.bassMa = 0; this.surge = 0;
     this.slideAmp = 0; this.slidePos = this.slideStart;
     this.hfEnv = 0; this.hiMa = 0; this.hiLoMa = 0; this.lowRise = 0; this.hfLow = 0;
     this.beatEnv = 0;
@@ -864,7 +867,12 @@ export class SelfSpectrumEngine {
       let r = (pks[t] / Math.max(this.timbreMa[t], 1e-9) - 1.0) / 0.8;
       r = r < 0 ? 0 : (r > 1 ? 1 : r);
       rel[t] = r;
-      doms[t] = dom(pks[t]);
+      /* 人声 / 镲在能量上天生比鼓和贝斯低 10~20dB：直接拿 pks/framePk 比会被低频压死，
+         这里对这两路做补偿（夹到 framePk 以内）再判主导 */
+      const pComp = t === 2 ? Math.min(framePk, pks[2] * 2.6)
+                  : t === 3 ? Math.min(framePk, pks[3] * 3.8)
+                  : pks[t];
+      doms[t] = dom(pComp);
     }
     let kickHit = Math.max(0.0, this.lowRise) * 1.8;
     kickHit = kickHit < 0 ? 0 : (kickHit > 1 ? 1 : kickHit);
@@ -1080,6 +1088,13 @@ export class SelfSpectrumEngine {
     this.rmsMa += this._fRms * (rms - this.rmsMa);
     const atk = Math.max(0, (rms - this.rmsMa) / (this.rmsMa + 1e-6));
     this.onset = Math.min(1, Math.max(atk * 1.6 / this._rate, this.onset * this._fOnset));
+    /* 慢速 RMS：持续高能段落（副歌 / 音墙）没有突发跳变也能攒出宏观张力，
+       给整体与中高频一个有界增益（1.0 ~ 1.28），避免频谱趴在底部不动 */
+    this.rmsSlow += this._fRmsSlow * (rms - this.rmsSlow);
+    const slowT = Math.max(0, Math.min(1, (this.rmsSlow - 0.04) / 0.12));
+    const macroT = slowT * slowT * (3 - 2 * slowT);
+    const macroGain = 1.0 + 0.16 * macroT;
+    const macroHi = 1.0 + 0.10 * macroT;
     for (let b = 0; b < B; b++) {
       this.onsetBoost[b] = 1 + this.onsetAmp * this.onset * this._onsetShape[b];
     }
@@ -1178,6 +1193,15 @@ export class SelfSpectrumEngine {
       for (let i = 0; i < B; i++) {
         const detail = this.rightHf * this._rightW[i] * this.hfEnv * (0.35 + 0.65 * this.tonal[i]);
         if (detail > shaped[i]) shaped[i] = detail;
+      }
+    }
+    /* 宏观能量张力：整体 × 中高频额外抬一截（有界 1.0 ~ 1.28） */
+    if (macroGain > 1.0) {
+      const invB = 1.0 / Math.max(1, B - 1);
+      for (let i = 0; i < B; i++) {
+        const u = i * invB;
+        const hiW = Math.max(0, Math.min(1, (u - 0.3) / 0.7));
+        shaped[i] *= macroGain * (1.0 + (macroHi - 1.0) * hiW);
       }
     }
 
