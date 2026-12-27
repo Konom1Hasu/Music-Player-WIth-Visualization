@@ -126,7 +126,7 @@ export interface SelfMusicDisplayParams {
  */
 export const SELFMUSIC_DISPLAY_DEFAULTS: SelfMusicDisplayParams = {
   headroom: 2.45,
-  tintAmp: 0.16,
+  tintAmp: 0.08,
   surgeAmp: 0.90,
   release: 0.92,
   contrast: 1.14,
@@ -136,10 +136,10 @@ export const SELFMUSIC_DISPLAY_DEFAULTS: SelfMusicDisplayParams = {
   valleyKeep: 1.0,
   expandRadius: 2,
   tilt: 0.20,
-  spreadPasses: 0,
-  knee: 0.95,
-  kneeWidth: 0.60,
-  kneeMax: 2.0,
+  spreadPasses: 1,
+  knee: 0.80,
+  kneeWidth: 0.45,
+  kneeMax: 1.40,
   detail: 0.0,
   detailSpan: 15,
   detailLo: 0.60,
@@ -218,8 +218,8 @@ export const SELFMUSIC_SLIDER_RANGES: Record<SmSliderKey, readonly [number, numb
 /** 滑块默认（= 出厂默认；2026-10-13 改为**用户 SelfMusic 实测档**，见上方
     SELFMUSIC_DISPLAY_DEFAULTS 的说明。原面板出厂值：1/78/50/40/160/100/0/160/45/45/45/100/55/82/100/0） */
 export const SELFMUSIC_SLIDER_DEFAULTS: Record<SmSliderKey, number> = {
-  smooth: 0,
-  knee: 95,
+  smooth: 1,
+  knee: 80,
   detail: 0,
   leftpump: 52,
   head: 245,
@@ -228,7 +228,7 @@ export const SELFMUSIC_SLIDER_DEFAULTS: Record<SmSliderKey, number> = {
   steepq: 114,
   tilt: 20,
   timbre: 95,
-  tint: 16,
+  tint: 8,
   expanda: 100,
   surge: 90,
   release: 92,
