@@ -82,10 +82,10 @@ export interface SelfMusicDisplayParams {
   expandRadius: number;  // 对比扩张/判峰的邻域半径（内部；默认 2）
   tilt: number;          // 倾斜（滑块 0~60 → /100；出厂 45）
   /* —— 新八组（默认值 = 出厂） —— */
-  spreadPasses: number;  // 顺滑：铺散遍数（滑块 0~3；出厂 1）
-  knee: number;          // 软膝起点（滑块 0~95 → /100；出厂 78；0 = 硬钳）
-  kneeWidth: number;     // 软膝肩宽（内部；默认 0.60）
-  kneeMax: number;       // 映射到 1.0 的输入值（内部；默认 2.0）
+  spreadPasses: number;  // 顺滑：铺散遍数（滑块 0~3；出厂 0）
+  knee: number;          // 软膝起点（滑块 0~95 → /100；出厂 88；0 = 硬钳）
+  kneeWidth: number;     // 软膝肩宽（内部；默认 0.50）
+  kneeMax: number;       // 映射到 1.0 的输入值（内部；默认 1.65）
   detail: number;        // 细纹强度（滑块 0~120 → /100；出厂 50）
   detailSpan: number;    // 细纹的高通窗口（条）（内部；默认 15）
   detailLo: number;      // 细纹下限倍数（内部；默认 0.70）
@@ -126,20 +126,20 @@ export interface SelfMusicDisplayParams {
  */
 export const SELFMUSIC_DISPLAY_DEFAULTS: SelfMusicDisplayParams = {
   headroom: 2.45,
-  tintAmp: 0.08,
+  tintAmp: 0.11,
   surgeAmp: 0.90,
   release: 0.92,
-  contrast: 1.14,
+  contrast: 1.18,
   contrastFloor: 0.05,
-  steep: 0.14,
-  peakExpand: 1.0,
-  valleyKeep: 1.0,
+  steep: 0.18,
+  peakExpand: 1.10,
+  valleyKeep: 0.92,
   expandRadius: 2,
   tilt: 0.20,
-  spreadPasses: 1,
-  knee: 0.80,
-  kneeWidth: 0.45,
-  kneeMax: 1.40,
+  spreadPasses: 0,
+  knee: 0.88,
+  kneeWidth: 0.50,
+  kneeMax: 1.65,
   detail: 0.0,
   detailSpan: 15,
   detailLo: 0.60,
@@ -218,21 +218,21 @@ export const SELFMUSIC_SLIDER_RANGES: Record<SmSliderKey, readonly [number, numb
 /** 滑块默认（= 出厂默认；2026-10-13 改为**用户 SelfMusic 实测档**，见上方
     SELFMUSIC_DISPLAY_DEFAULTS 的说明。原面板出厂值：1/78/50/40/160/100/0/160/45/45/45/100/55/82/100/0） */
 export const SELFMUSIC_SLIDER_DEFAULTS: Record<SmSliderKey, number> = {
-  smooth: 1,
-  knee: 80,
+  smooth: 0,
+  knee: 88,
   detail: 0,
   leftpump: 52,
   head: 245,
   right: 85,
   agc: 100,
-  steepq: 114,
+  steepq: 118,
   tilt: 20,
   timbre: 95,
-  tint: 8,
-  expanda: 100,
+  tint: 11,
+  expanda: 110,
   surge: 90,
   release: 92,
-  valley: 100,
+  valley: 92,
   idle: 1,
 };
 

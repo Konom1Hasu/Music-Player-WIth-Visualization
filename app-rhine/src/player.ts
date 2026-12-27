@@ -2172,24 +2172,24 @@ async function runPcmDecode(s: Song, token: number) {
    滑块键、范围、默认值与换算全部照 SelfMusic mainwindow 的「可视化调节」面板
    （在 selfmusic-spectrum.ts 里与那边逐项对齐：SELFMUSIC_SLIDER_* 与 smSliderPatch）。
    当前值存 localStorage；拖动时经 setSmDisplayValue → 引擎 setDisplayParams 实时生效。
-   ★ 存储格式 v7（2026-12-27）：{ v: 7, values: {…16 项} }。v7 为去毛刺、顶端软膝修整并保持焦点轮廓的出厂默认档；
-     旧档（v1~v6）不再沿用，一次性升级为当前出厂档并写回 v7。
-     v1 = 无版本戳的裸对象（v2.7.5 及更早写下的档）；v2~v6 为历次出厂档迭代。
-     版本戳 ≠ v7 → **不再沿用**（含 v1~v6 的旧档），一次性升级为当前出厂档并写回 v7；
-     v7 档按原样读回，用户此后自己调出的值不会再被迁移动到（下次出厂档变更升版本号时再覆盖）。 */
+   ★ 存储格式 v8（2026-12-27）：{ v: 8, values: {…16 项} }。v8 为关横向铺散、恢复陡峭与轻度尖化并保留顶端柔和修整的出厂默认档；
+     旧档（v1~v7）不再沿用，一次性升级为当前出厂档并写回 v8。
+     v1 = 无版本戳的裸对象（v2.7.5 及更早写下的档）；v2~v7 为历次出厂档迭代。
+     版本戳 ≠ v8 → **不再沿用**（含 v1~v7 的旧档），一次性升级为当前出厂档并写回 v8；
+     v8 档按原样读回，用户此后自己调出的值不会再被迁移动到（下次出厂档变更升版本号时再覆盖）。 */
 const LS_SM_DISPLAY = "rhine-sm-display";
-const SM_STORE_VERSION = 7;
+const SM_STORE_VERSION = 8;
 const SM_KEYS = Object.keys(SELFMUSIC_SLIDER_DEFAULTS) as SmSliderKey[];
 let smDisplayValues: Record<SmSliderKey, number> = { ...SELFMUSIC_SLIDER_DEFAULTS };
 
-/** 存档写回（当前 SM_STORE_VERSION 格式，现为 v7） */
+/** 存档写回（当前 SM_STORE_VERSION 格式，现为 v8） */
 function persistSmDisplayValues(v: Record<SmSliderKey, number>) {
   try {
     localStorage.setItem(LS_SM_DISPLAY, JSON.stringify({ v: SM_STORE_VERSION, values: v }));
   } catch { /* ignore */ }
 }
 /** 读存储（脏值逐键回落默认，并按滑块范围夹住）。
-    ★ 版本戳 ≠ v7 的旧档（含 v1 无版本戳裸对象）、或损坏档 → 不沿用：直接以当前出厂档收尾并写回 v7
+    ★ 版本戳 ≠ v8 的旧档（含 v1 无版本戳裸对象）、或损坏档 → 不沿用：直接以当前出厂档收尾并写回 v8
     （见上方说明）。无键（从未存过）→ 只返回默认，不写。 */
 export function readSmDisplayValues(): Record<SmSliderKey, number> {
   const out = { ...SELFMUSIC_SLIDER_DEFAULTS };
