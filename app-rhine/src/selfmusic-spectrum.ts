@@ -147,12 +147,12 @@ export const SELFMUSIC_DISPLAY_DEFAULTS: SelfMusicDisplayParams = {
   leftPump: 0.52,
   leftPumpDecay: 10.0,
   bandAgc: 1.0,
-  agcFrom: 0.42,
-  agcSlow: 0.012,
-  agcMax: 8.0,
-  rightHf: 0.85,
-  rightFrom: 0.56,
-  rightRamp: 12.0,
+  agcFrom: 0.46,
+  agcSlow: 0.015,
+  agcMax: 4.0,
+  rightHf: 0.48,
+  rightFrom: 0.62,
+  rightRamp: 14.0,
   shortSize: 512,
   timbre: 0.95,
   timbreFloor: 0.25,
@@ -223,7 +223,7 @@ export const SELFMUSIC_SLIDER_DEFAULTS: Record<SmSliderKey, number> = {
   detail: 0,
   leftpump: 52,
   head: 245,
-  right: 85,
+  right: 48,
   agc: 100,
   steepq: 116,
   tilt: 20,
@@ -1187,21 +1187,22 @@ export class SelfSpectrumEngine {
         }
       }
     }
-    if (this.rightHf > 0.0) {
-      /* 右区"其他音色的细节"填充：max(原始, 细节)，只补不造 */
-      for (let i = 0; i < B; i++) {
-        const detail = this.rightHf * this._rightW[i] * this.hfEnv * (0.35 + 0.65 * this.tonal[i]);
-        if (detail > shaped[i]) shaped[i] = detail;
-      }
-    }
-    /* 宏观能量张力 + 中高频次级音色突出：只抬有音色/乐音支撑的峰，保持焦点清晰 */
+    /* 宏观能量张力 + 中高频次级音色突出：只抬仍有余量的次级峰，避免右侧整片顶满 */
     const invB = 1.0 / Math.max(1, B - 1);
     for (let i = 0; i < B; i++) {
       const u = i * invB;
       const hiW = Math.max(0, Math.min(1, (u - 0.35) / 0.45));
       const secPeak = Math.max(0, this.emphasis[i] - 1.0) * (0.35 + 0.65 * this.tonal[i]);
-      const hiLift = 1.0 + hiW * (0.08 * macroT + 0.32 * secPeak);
+      const headroomRoom = shaped[i] < 0.75 ? 1.0 : Math.max(0.0, (1.0 - shaped[i]) / 0.25);
+      const hiLift = 1.0 + hiW * headroomRoom * (0.05 * macroT + 0.20 * secPeak);
       shaped[i] *= macroGain * hiLift;
+    }
+    if (this.rightHf > 0.0) {
+      /* 右区"其他音色的细节"填充：max(原始, 细节)，只补不造（放在 hiLift 之后避免二次冲顶） */
+      for (let i = 0; i < B; i++) {
+        const detail = this.rightHf * this._rightW[i] * this.hfEnv * (0.35 + 0.65 * this.tonal[i]);
+        if (detail > shaped[i]) shaped[i] = detail;
+      }
     }
 
     /* 8) 峰层 + 7 抽头 spread + 地板 +（左塔泵动）——全 f64 链，最后一次性 cast */
