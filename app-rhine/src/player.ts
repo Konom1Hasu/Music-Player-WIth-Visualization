@@ -890,8 +890,13 @@ async function blobUrlOf(s: Song, force = false): Promise<string> {
   try {
     /* force：刚重建过副本，缓存里那份字节已经不代表盘上的文件了，只能重读 */
     const res = force ? await readAudioBytes(s, true) : await acquireTrackBytes(s, token);
-    if (res && res.bytes && res.bytes.byteLength) {
-      return URL.createObjectURL(new Blob([res.bytes], { type: res.mime || "audio/mp4" }));
+    if (res && res.bytes) {
+      if (res.bytes.byteLength) {
+        return URL.createObjectURL(new Blob([res.bytes], { type: res.mime || "audio/mp4" }));
+      }
+      lastSourceError = "音频字节为空（0 字节）";
+    } else if (!lastSourceError) {
+      lastSourceError = "读不到音频字节";
     }
   } finally {
     if (!force) releaseTrackBytes(token);
@@ -923,6 +928,26 @@ function isAsyncBiliSource(s: Song | null | undefined): boolean {
   if (!s) return false;
   return Boolean(s.path || s.srcUrl);
 }
+/** 把 <audio> 清回"无音源"状态（NETWORK_EMPTY）。
+    ★ 不能用 `audio.src = ""`：空串会按文档 baseURI 解析成一个真地址（http://127.0.0.1:xxxx/），
+      下一个任务就异步触发 error（实测 MediaError 4），被 error 监听当成"播放异常"弹误报。
+      removeAttribute("src") + load() 按实测不触发 error（只发 abort/emptied，networkState 回 0）。
+      先置 loadedId=null，旧源排队迟到的 error 会被 1.4 的闸门拦掉。
+      reason 传入则作为本次失败原因，否则沿用 lastSourceError（为空时补默认文案）。 */
+function clearAudioSource(s: Song | null, autoplay: boolean, reason = "") {
+  const oldUrl = currentUrl;
+  loadedId = null;
+  currentUrl = null;
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load?.();
+  if (oldUrl) URL.revokeObjectURL(oldUrl);
+  lastSourceError = reason || lastSourceError || "读不到音频字节";
+  if (autoplay) {
+    const name = s ? `《${s.title}》` : "当前曲目";
+    toast(`${name}无法播放：${lastSourceError}`);
+  }
+}
 let loadSeq = 0;
 async function loadBiliAudio(s: Song, autoplay: boolean) {
   const token = ++loadSeq;
@@ -944,11 +969,16 @@ async function loadBiliAudio(s: Song, autoplay: boolean) {
   }
   /* ★ 顺序：先把新 src 落到元素上，**再**回收旧的 blob 地址。
      反过来的话，旧音频还挂在元素上、底层数据已经被 revoke —— 表现是切歌瞬间卡死或爆
-     MediaError。blob 为空时把 src 置空并把 loadedId 归 null：装载失败不许谎报"已装载"。 */
+     MediaError。blob 为空时清回无音源（clearAudioSource）：装载失败不许谎报"已装载"，
+     也不许用 audio.src = "" 制造一次假的 MediaError。 */
+  if (!blob) {
+    clearAudioSource(s, autoplay);
+    return;
+  }
   const oldUrl = currentUrl;
-  currentUrl = blob || null;
-  audio.src = blob || "";
-  loadedId = blob ? s.id : null;
+  currentUrl = blob;
+  audio.src = blob;
+  loadedId = s.id;
   if (oldUrl && oldUrl !== currentUrl) URL.revokeObjectURL(oldUrl);
   if (autoplay) audio.play().catch(() => {});
 }
@@ -1164,7 +1194,7 @@ function loadSongAudio(s: Song, autoplay = false) {
     return;
   }
   /* 同步音源（File → objectURL）：先把新 src 换上去，再回收旧 blob 地址。
-     反过来会让旧音频在仍被使用时被 revoke。没有 File 就把 src 清空，
+     反过来会让旧音频在仍被使用时被 revoke。没有 File 就清回无音源，
      loadedId 保持 null —— 不许把"什么都没装"记成"已装载"。 */
   const oldUrl = currentUrl;
   loadedId = null;
@@ -1172,11 +1202,10 @@ function loadSongAudio(s: Song, autoplay = false) {
     currentUrl = URL.createObjectURL(s.file);
     audio.src = currentUrl;
     loadedId = s.id;
+    if (oldUrl && oldUrl !== currentUrl) URL.revokeObjectURL(oldUrl);
   } else {
-    currentUrl = null;
-    audio.src = "";
+    clearAudioSource(s, autoplay, "这一首没有可用的本地副本");
   }
-  if (oldUrl && oldUrl !== currentUrl) URL.revokeObjectURL(oldUrl);
   armPendingSeek(s);
 }
 function selectSong(id: string, autoplay = false) {
@@ -2279,6 +2308,16 @@ function announceVizDenied() {
 }
 let vizRaf = 0;
 let vizLast = 0;
+/* 窗口最小化状态（主进程 win-state 通过 setVizMinimized 同步进来）。
+   Electron 最小化时 document.hidden 仍是 false，只靠 visibilitychange 拦不住频谱循环空转。
+   ★ 只停 rAF + 分析定时器，绝不碰 audio.pause / actx.suspend / smDriver。 */
+let vizMinimized = false;
+export function setVizMinimized(min: boolean): void {
+  if (min === vizMinimized) return;
+  vizMinimized = min;
+  if (min) vizStop();
+  else if (!document.hidden && !audio.paused) void startViz();
+}
 /* 分析节拍（固定 16ms = SelfMusic 的 QTimer）的定时器句柄。rAF 只管重画，分析由它驱动 ——
    挂在 rAF 上会被 16.7ms 的步长量化成 33ms，节拍就不对了。 */
 let vizTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2319,13 +2358,14 @@ export function setSmDecor(level: number) {
      以前这里只认 analyserNode，于是接管音频图失败（vizDenied）时，
      连 PCM 那条本来能用的路径一起被门掉 —— 明明有数据，画面却一动不动。 */
 function vizAnalysing() {
+  if (vizMinimized) return false;
   if (audio.paused) return false;
   return (smPcmState === "pcm" && Boolean(smDriver)) || Boolean(analyserNode);
 }
 /** 起分析定时器（幂等：已经在跑就不重复起）。
     节拍固定 16ms —— 与 SelfMusic mainwindow 的 QTimer（v2.7.6 起唯一档）一致。 */
 function armVizAnalysis() {
-  if (vizTimer !== null || !vizAnalysing()) return;
+  if (vizMinimized || vizTimer !== null || !vizAnalysing()) return;
   vizTimer = setTimeout(analysisTick, SM_ANALYSIS_MS);
 }
 function stopVizAnalysis() {
@@ -2335,6 +2375,7 @@ function stopVizAnalysis() {
 /* 一个分析 tick：取时域 → 喂 SelfMusic 活路径 → 出图。 */
 function analysisTick() {
   vizTimer = null;
+  if (vizMinimized) return;
   /* 详情页画布和播放条缩略频谱都没有了才停：只剩播放条时分析仍要继续喂 miniBars */
   if ((!spectrum && !specEl) || !vizAnalysing()) return;
   /* ★ 门控必须认两条腿：PCM 活路径（smPcmState === "pcm" 且有 driver，不需要
@@ -2600,16 +2641,19 @@ export function disposeDetailViz(): void {
   spectrum = null;
 }
 async function startViz() {
+  if (vizMinimized) return;
   const node = await ensureAnalyser();
   if (!node) return;
   if (actx && actx.state !== "running") await actx.resume().catch(() => {});
+  /* await 期间可能已被最小化 / 隐藏：这里不复查的话，刚被 vizStop 停掉的循环会被这次回来重新挂上。 */
+  if (vizMinimized || document.hidden) return;
   if (!vizRaf) vizRaf = requestAnimationFrame(vizFrame);
   armVizAnalysis();
 }
 /* 窗口最小化 / 隐藏时停掉频谱循环：Electron 里关掉了背景节流，
    不主动停就等于一直在算没人看的帧。 */
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) vizStop();
+  if (document.hidden || vizMinimized) vizStop();
   else if (!audio.paused) void startViz();
 });
 
@@ -3559,6 +3603,9 @@ export function mountSongDetail(root: ParentNode) {
 let playbackErrorHandling = false;
 audio.addEventListener("error", async () => {
   const s = currentSong();
+  /* 防误报闸：只有"当前这首真的装在元素里、且 src 属性非空"的错误才算数。
+     切歌 / 清源后旧源排队迟到的 error（loadedId 已归 null 或已换歌）一律吞掉。 */
+  if (!s || !hasAudioSource() || loadedId !== s.id) return;
   const code = audio.error ? audio.error.code : 0;
   const why =
     code === 4 ? "格式不支持或文件头异常" : code === 3 ? "解码失败" : code === 2 ? "读取失败" : code === 1 ? "读取被中止" : "未知错误";
@@ -3571,9 +3618,9 @@ audio.addEventListener("error", async () => {
          到这里还能报错，最可能的就是**副本本身坏了**（头没剥干净、副本被清掉）——
          所以直接重建副本、重读字节。 */
       toast(`${name}播放异常，正在尝试修复…`);
-      await ensurePlayableSource(s, true); // force = 强制重建
       if (currentId === s.id) {
-        let blob = await blobUrlOf(s, true); // force：跳过本地副本，先从源缓存重建
+        /* force：blobUrlOf 内部走 readAudioBytes(force) → playablePathOf(force)，只重建一次副本 */
+        let blob = await blobUrlOf(s, true);
         /* 源缓存已经被删掉时上面会失败 —— 退回本地保留副本再试一次，
            用户反馈的"把缓存文件夹删了就不能播"正需要这条兜底。 */
         if (!blob && s.localPath) blob = await blobUrlOf(s, false);
@@ -3601,7 +3648,7 @@ audio.addEventListener("error", async () => {
      规则：lastSourceError 若已给出明确原因（文件不存在 / 已删除 / 副本不在），
      就让它当主语；MediaError 只在没别的原因时才当主因，否则降为附注。 */
   const reason = lastSourceError;
-  const reasonIsClear = !!reason && /不存在|已删除|不在|读不到|被删|没有可用的本地副本/.test(reason);
+  const reasonIsClear = !!reason && /不存在|已删除|不在|读不到|被删|为空|没有可用的本地副本/.test(reason);
   const tail = code && !reasonIsClear ? `（MediaError ${code}）` : "";
   const msg = reasonIsClear
     ? `${name}无法播放：${reason}`

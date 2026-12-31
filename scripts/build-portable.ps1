@@ -84,6 +84,29 @@ function Test-Runtime([string]$dir) {
     return ($hasPak -and $hasExe)
 }
 
+# 占用保护：目标目录里的 exe 正在运行时，清目录 / 删旧 exe / 改名都会失败。
+# 事先按进程路径查一遍，给出明确提示后退出，而不是半路抛一个看不懂的占用异常。
+function Get-RunningPlayer {
+    param([string]$Dir)
+    $full = [IO.Path]::GetFullPath($Dir).TrimEnd('\')
+    $hits = @()
+    foreach ($n in @([IO.Path]::GetFileNameWithoutExtension($ExeName), 'electron')) {
+        foreach ($p in @(Get-Process -Name $n -ErrorAction SilentlyContinue)) {
+            $procPath = $null
+            try { $procPath = $p.Path } catch { }
+            if (-not $procPath) { continue }
+            if ((Split-Path -Parent $procPath).TrimEnd('\') -ieq $full) { $hits += $p }
+        }
+    }
+    return $hits
+}
+
+$busy = @(Get-RunningPlayer $OutDir)
+if ($busy.Count -gt 0) {
+    $busyPids = ($busy | ForEach-Object { $_.Id }) -join ', '
+    throw "目标 exe 正被占用，请先关闭音乐播放器再构建（$OutDir，PID: $busyPids）"
+}
+
 $runtimeReady = (-not $Force) -and (Test-Runtime $OutDir)
 
 if ($runtimeReady) {
@@ -134,19 +157,27 @@ else {
         Remove-Item $tmpZip -Force
         Write-Ok '解压完成'
     }
+}
 
-    # 2c. 把 electron.exe 改名成产品名
-    $rawExe = Join-Path $OutDir 'electron.exe'
-    if (Test-Path $rawExe) {
-        $target = Join-Path $OutDir $ExeName
-        if (Test-Path $target) { Remove-Item $target -Force }
-        Rename-Item $rawExe $ExeName
-        Write-Ok "electron.exe -> $ExeName"
+# ---------------------------------------------------------------- 2c. 运行时入口规范化
+# ★ 这一段原先在 else 分支里，复用已有运行时（$runtimeReady）时会被整段跳过：
+#   目录里残留的 electron.exe 不会被改名，只剩 electron.exe 的目录复用后产品名 exe 直接缺失。
+#   现在复用与新建两条路径都执行。
+$rawExe    = Join-Path $OutDir 'electron.exe'
+$targetExe = Join-Path $OutDir $ExeName
+if (Test-Path -LiteralPath $rawExe) {
+    if (Test-Path -LiteralPath $targetExe) {
+        try { Remove-Item -LiteralPath $targetExe -Force }
+        catch { throw "无法删除旧的目标 exe（可能正被占用，请先关闭音乐播放器再构建）：$targetExe；$($_.Exception.Message)" }
     }
-    if (Test-Path (Join-Path $OutDir 'resources\default_app.asar')) {
-        Remove-Item (Join-Path $OutDir 'resources\default_app.asar') -Force
-        Write-Ok '移除 default_app.asar'
-    }
+    try { Rename-Item -LiteralPath $rawExe -NewName $ExeName }
+    catch { throw "electron.exe 改名失败（可能正被占用，请先关闭音乐播放器再构建）：$rawExe；$($_.Exception.Message)" }
+    Write-Ok "electron.exe -> $ExeName"
+}
+$defaultApp = Join-Path $OutDir 'resources\default_app.asar'
+if (Test-Path -LiteralPath $defaultApp) {
+    Remove-Item -LiteralPath $defaultApp -Force
+    Write-Ok '移除 default_app.asar'
 }
 
 # ---------------------------------------------------------------- 3. 同步界面产物

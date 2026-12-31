@@ -66,3 +66,4 @@ $RECYCLE.BIN/
 # ===== 系统 =====
 .DS_Store
 .workbuddy/
+.dsh-memory.db

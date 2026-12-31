@@ -29,6 +29,7 @@ export function setRecords(next: ArchiveRecord[], columns: string[]) {
   records = next.length ? next : [placeholderRecord(columns[0] || "音乐 Ⅰ")];
   archiveColumns = columns.length ? columns : ["音乐档案"];
   categories = ["全部音乐", ...archiveColumns];
+  columnCache = null;
   changeListeners.forEach((fn) => {
     try {
       fn();
@@ -56,14 +57,25 @@ function placeholderRecord(category: string): ArchiveRecord {
   };
 }
 
+/* ★ 每列索引列表缓存：columnFiles 在 pointermove / scene 逐帧路径上会被反复调用，
+   原来每次都 map/filter 分配三个新数组，纯属扔垃圾。按 lane 缓存数组，setRecords 时整体失效。
+   返回的是共享只读数组——调用方不得 mutate（已核对：调用方只做 map / indexOf / [0] / length，
+   没有谁长期持有返回值去改写）。 */
+let columnCache: number[][] | null = null;
 export function columnFiles(lane: number) {
-  const laneName = archiveColumns[((Math.abs(lane) % archiveColumns.length) + archiveColumns.length) % archiveColumns.length];
-  let files = records
-    .map((record, index) => ({ record, index }))
-    .filter(({ record }) => record.category === laneName)
-    .map(({ index }) => index);
+  const count = archiveColumns.length;
+  if (columnCache && columnCache.length !== count) columnCache = null;
+  const laneIndex = ((Math.abs(lane) % count) + count) % count;
+  const cached = columnCache?.[laneIndex];
+  if (cached) return cached;
+  const laneName = archiveColumns[laneIndex];
+  let files: number[] = [];
+  records.forEach((record, index) => {
+    if (record.category === laneName) files.push(index);
+  });
   // 某列没有任何歌曲时回退为全部歌曲，避免三维阵列拿到空列表而崩掉。
   if (!files.length) files = records.map((_, index) => index);
+  (columnCache ??= new Array<number[]>(count))[laneIndex] = files;
   return files;
 }
 export function fileLocation(index: number) {

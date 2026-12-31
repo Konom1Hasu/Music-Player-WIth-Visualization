@@ -4,20 +4,21 @@ export const smooth = (t: number) => {
   return t * t * t * (10 + t * (-15 + 6 * t));
 };
 const bell = (x: number, width: number) => Math.exp(-0.5 * (x / width) ** 2);
+// A crest has shoulders and a trailing trough: neighboring files describe
+// one continuous surface, rather than independent staggered tweens.
+function packetAt(distance: number) {
+  return 2.5 * bell(distance, 3.8) - 0.58 * bell(distance - 6, 3.5);
+}
 export function archiveWave(row: number, lane: number, time: number) {
   const t = time - 22;
   const phase = row + (lane - 2) * 0.65;
   const enter = smooth(t / 0.32);
   const first = 3 + t * 19;
   const returning = 32 - (t - 2.3) * 24;
-  // A crest has shoulders and a trailing trough: neighboring files describe
-  // one continuous surface, rather than independent staggered tweens.
-  const packet = (distance: number) =>
-    2.5 * bell(distance, 3.8) - 0.58 * bell(distance - 6, 3.5);
   return (
     enter *
-    (packet(phase - first) * (1 - smooth((t - 2.15) / 0.65)) +
-      packet(phase - returning) *
+    (packetAt(phase - first) * (1 - smooth((t - 2.15) / 0.65)) +
+      packetAt(phase - returning) *
         smooth((t - 2.17) / 0.32) *
         (1 - smooth((t - 3.5) / 0.85)))
   );

@@ -228,15 +228,21 @@ export function renderDimensions(
   deviceRatio: number,
   maxTextureSize: number,
 ) {
-  const requested =
-    (Math.min(deviceRatio, quality.pixelRatio) * stageScale * quality.scale) /
-    100;
+  /* 窗口最小化/容器 0×0 时 stageScale（innerWidth / 1920）可为 0，deviceRatio 理论可为 0/NaN：
+     全部夹到安全下限，避免 0 或 NaN 的 pixelRatio 传到 renderer / composer / 后处理 target。
+     0 尺寸是退化态，由 resizeQuality 在 dataset 里另行标注 degenerate。 */
+  const scale = Math.max(1e-4, stageScale);
+  const dpr = Math.max(0.01, Number.isFinite(deviceRatio) ? deviceRatio : 1);
+  const rawRequested =
+    (Math.min(dpr, quality.pixelRatio) * scale * quality.scale) / 100;
+  const requested = Math.max(0.01, rawRequested);
   // Bound all full-resolution postprocessing targets to 8.3 MP and device limits.
-  const ratio = Math.min(
+  const raw = Math.min(
     requested,
     Math.sqrt(8_294_400 / Math.max(1, width * height)),
     maxTextureSize / Math.max(1, width, height),
   );
+  const ratio = Math.max(0.01, Number.isFinite(raw) ? raw : 0.01);
   return {
     ratio,
     width: Math.max(1, Math.floor(width * ratio)),

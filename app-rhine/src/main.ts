@@ -56,6 +56,7 @@ import {
   toggleFavAt,
   importFiles,
   disposeDetailViz,
+  setVizMinimized,
 } from "./player";
 import { TerminalAudio } from "./audio";
 import { audioSettingsMarkup } from "./audio-settings";
@@ -226,7 +227,7 @@ const hoverCode = createRollingNumber($("#hover-code"), codeOptions);
 const audio = new TerminalAudio();
 audio.configure(prefs);
 let audioPreview = false, audioPreviewRequest = 0;
-let scene: ArchiveScene;
+let scene: ArchiveScene | null = null;
 /* scene 是模块末尾才 new 出来的，而 updateSelection() 在模块加载期就会被调用一次；
    用它挡一下，避免在三维场景就绪前访问 scene。 */
 let sceneReady = false;
@@ -291,7 +292,14 @@ function fit() {
   viewer?.resize();
   updateQualitySummary();
 }
-window.addEventListener("resize", fit);
+let fitRaf = 0;
+window.addEventListener("resize", () => {
+  if (fitRaf) return;
+  fitRaf = requestAnimationFrame(() => {
+    fitRaf = 0;
+    fit();
+  });
+});
 fit();
 let fileTicks: HTMLButtonElement[] = [];
 function rebuildTicks() {
@@ -572,7 +580,7 @@ function renderDetail(instantRedaction = false) {
   content.setAttribute("tabindex", "-1");
   documentDecryption.reset(
     content,
-    instantRedaction || prefs.reduced || scene.decryptionFrame.phase === "clear",
+    instantRedaction || prefs.reduced || scene?.decryptionFrame.phase === "clear",
   );
   mountSongDetail(content);
 }
@@ -613,7 +621,7 @@ window.addEventListener("rhine-cover", () => {
 });
 /** 把当前选中曲目的封面与信息交给三维场景，印到左边那块文档模型的正面标签板上。 */
 function syncCover() {
-  if (!sceneReady) return;
+  if (!sceneReady || !scene) return;
   const song = getSongs()[selected];
   scene.setCover(song?.cover ?? null, {
     no: String(selected + 1).padStart(3, "0"),
@@ -868,14 +876,16 @@ document.addEventListener("click", (e) => {
   if (action === "column-next") stepColumn(1);
   if (action === "open") openFile();
   if (action === "model-viewer" && mode === "detail") {
+    const sc = scene;
+    if (!sc) return;
     viewer ??= new ModelViewer($("#stage"), () => { audio.setScene(mode); audio.play("page-close"); }, (sound) => audio.play(sound === "tick" ? "ui-tick" : sound));
     audio.setScene("viewer");
     viewer.setQuality(prefs.rendering);
-    scene.finishDecryption();
+    sc.finishDecryption();
     viewer.open(
       records[selected].id,
       records[selected].title,
-      () => scene.createAssemblyModel(),
+      () => sc.createAssemblyModel(),
       prefs.reduced,
     );
     audio.play("page-open");
@@ -1198,14 +1208,21 @@ function bootAppTime(now: number) {
      · frameScheduled 保证任何时候**最多只有一条** rAF 循环在飞，
        重复的拉起请求直接被吞掉（原来最容易踩的坑就是恢复时挂了第二条循环，帧率翻倍）。 */
 let winMinimized = false;
+let glLost = false;
+let frameRaf = 0;
 let frameScheduled = false;
 function framesBlocked() {
-  return document.hidden || winMinimized;
+  return document.hidden || winMinimized || glLost;
 }
 function requestFrame() {
-  if (frameScheduled) return;
+  if (frameScheduled || framesBlocked()) return;
   frameScheduled = true;
-  requestAnimationFrame(frame);
+  frameRaf = requestAnimationFrame(frame);
+}
+function stopFrames() {
+  if (frameRaf) cancelAnimationFrame(frameRaf);
+  frameRaf = 0;
+  frameScheduled = false;
 }
 function resumeFrames() {
   if (framesBlocked()) return;
@@ -1217,6 +1234,7 @@ function resumeFrames() {
 }
 function frame(ms: number) {
   frameScheduled = false;
+  frameRaf = 0;
   if (framesBlocked()) return;
   const time = ms / 1000;
   const cinema =
@@ -1251,8 +1269,9 @@ function frame(ms: number) {
     lastShade = shade;
     stageEl.style.setProperty("--detail-shade", String(shade));
   }
-  if (scene) inspectionOverlay.render(scene.decryptionFrame,
-    (x, y) => scene.projectCard(x, y), Boolean(cinema));
+  const sc = scene;
+  if (sc) inspectionOverlay.render(sc.decryptionFrame,
+    (x, y) => sc.projectCard(x, y), Boolean(cinema));
   if (Math.floor(time) !== lastTime) {
     lastTime = Math.floor(time);
     $("#clock").textContent = new Date().toLocaleTimeString("en-GB");
@@ -1264,7 +1283,9 @@ function frame(ms: number) {
     frameCount = 0;
     measuredFps = fps;
     $("#three-scene").dataset.fps = String(Math.round(fps));
-    $("#three-scene").dataset.renderStats = JSON.stringify(scene?.getStats());
+    if (import.meta.env.DEV) {
+      $("#three-scene").dataset.renderStats = JSON.stringify(scene?.getStats());
+    }
     noteFpsForQuality(fps);
     /* 设置面板开着时把帧率一并刷出来（每秒一次，成本可忽略） */
     if (document.getElementById("quality-summary")) updateQualitySummary();
@@ -1279,13 +1300,27 @@ document.addEventListener("visibilitychange", resumeFrames);
   const next = Boolean(state?.minimized);
   if (next === winMinimized) return;
   winMinimized = next;
-  if (!next) resumeFrames();
+  if (next) setVizMinimized(true);
+  else {
+    resumeFrames();
+    setVizMinimized(false);
+  }
 });
 async function start() {
   try {
     // 先加载音乐库（IndexedDB），让三维档案阵列一进来就显示歌曲
     await initPlayer();
     scene = new ArchiveScene($("#three-scene"));
+    scene.onContextLost = () => {
+      glLost = true;
+      stopFrames();
+    };
+    scene.onContextRestored = () => {
+      glLost = false;
+      frameStart = performance.now();
+      frameCount = 0;
+      resumeFrames();
+    };
     await Promise.all([
       scene.load(),
       document.fonts.load("400 20px MiSans"),
@@ -1403,4 +1438,18 @@ if (import.meta.env.DEV) {
     },
   });
 }
-if (import.meta.hot) import.meta.hot.dispose(() => audio.dispose());
+if (import.meta.hot) {
+  import.meta.hot.dispose(() => {
+    stopFrames();
+    scene?.dispose();
+    scene = null;
+    audio.dispose();
+  });
+}
+window.addEventListener("pagehide", (event) => {
+  /* 进 bfcache 的页面还会 pageshow 回来：此时拆掉场景就再也建不回来了，留给真正的卸载。 */
+  if (event.persisted) return;
+  stopFrames();
+  scene?.dispose();
+  scene = null;
+});

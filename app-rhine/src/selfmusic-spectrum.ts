@@ -392,6 +392,8 @@ export class SelfSpectrumEngine {
   private _rightW: Float32Array;
   private _pumpShape: Float32Array;
   private _agcRegion: Uint8Array;
+  private _agcCount = 0;
+  private _agcVals: Float64Array;
   private _peakMask: Uint8Array;
   private _contrastBlock = false;
   private _peakBlock = false;
@@ -403,6 +405,11 @@ export class SelfSpectrumEngine {
   private _wBass: Float32Array;
   private _wVocal: Float32Array;
   private _wCymbal: Float32Array;
+  private _ws: Float32Array[];
+  private _pks = new Float64Array(4);
+  private _rel = new Float64Array(4);
+  private _doms = new Float64Array(4);
+  private _act = new Float32Array(4);
 
   /* 预分配缓冲 */
   private mag: Float64Array;
@@ -412,6 +419,7 @@ export class SelfSpectrumEngine {
   private tonalBoost: Float32Array;
   private surgeBoost: Float64Array;
   private crest: Float64Array;
+  private _crestDirty = false;
   private magSm: Float64Array;
   private neigh: Float64Array;
   private shapedBuf: Float64Array;
@@ -422,6 +430,8 @@ export class SelfSpectrumEngine {
   private _im: Float64Array;
   private maKernel: Float64Array;
   private maBuf: Float64Array;
+  private _maUniform = false;
+  private _hfPrefix: Float64Array;
   /* f32 小缓冲（铺散 ping-pong 与细纹） */
   private spreadPing: Float32Array;
   private spreadPong: Float32Array;
@@ -448,6 +458,7 @@ export class SelfSpectrumEngine {
   private _fIdleSurge = 0.90;
   private _fIdleSlide = 0.85;
   private _idleTick = 0;
+  private _tickMsQ = -1;
 
   constructor(opts: SelfSpectrumOpts = {}) {
     this.sampleRate = opts.sampleRate || 44100;
@@ -548,18 +559,21 @@ export class SelfSpectrumEngine {
     this._rightW = new Float32Array(B);
     this._pumpShape = new Float32Array(B);
     this._agcRegion = new Uint8Array(B);
+    this._agcVals = new Float64Array(B);
     this._peakMask = new Uint8Array(B);
     this._binFreqs = new Float64Array(B);
     this._wKick = new Float32Array(B);
     this._wBass = new Float32Array(B);
     this._wVocal = new Float32Array(B);
     this._wCymbal = new Float32Array(B);
+    this._ws = [this._wKick, this._wBass, this._wVocal, this._wCymbal];
     this.spreadPing = new Float32Array(B);
     this.spreadPong = new Float32Array(B);
     this.detailRaw = new Float32Array(B);
     this.detailSm = new Float32Array(B);
     this.maKernel = new Float64Array(1);
     this.maBuf = new Float64Array(1);
+    this._hfPrefix = new Float64Array(0);
 
     /* bin 表 + timbre 权重（都用到上面已分配的缓冲）→ 低通核 → 派生查表 */
     this._fillBins();
@@ -597,6 +611,7 @@ export class SelfSpectrumEngine {
     let n = Math.max(3, Math.round(sr / 460.0));
     n += (n + 1) % 2;                        // 取奇数，便于对齐
     this.maKernel = new Float64Array(n).fill(1 / n);
+    this._maUniform = true;
   }
 
   /** 四路音色权重（按**真实被抽到的 bin 频率**算；照 Python _build_timbre_weights） */
@@ -641,9 +656,12 @@ export class SelfSpectrumEngine {
       this._rightW[i] = w < 0 ? 0 : (w > 1 ? 1 : w);
     }
     /* AGC 生效区域掩码 */
+    let agcCount = 0;
     for (let i = 0; i < B; i++) {
       this._agcRegion[i] = i / Math.max(1, B - 1) >= this.agcFrom ? 1 : 0;
+      if (this._agcRegion[i]) agcCount++;
     }
+    this._agcCount = agcCount;
     /* 左塔泵动的影响范围剖面 exp(−idx/decay) */
     const decay = Math.max(2.0, this.leftPumpDecay);
     for (let i = 0; i < B; i++) {
@@ -665,6 +683,10 @@ export class SelfSpectrumEngine {
   /** 告诉引擎"两帧之间真实过了多少毫秒"，把逐帧衰减折算到与 20ms 节奏等速（照 Python）。 */
   setTickMs(ms: number) {
     ms = Math.max(4.0, Math.min(200.0, Number(ms) || 20));
+    const q = Math.round(ms * 100) / 100;
+    if (q === this._tickMsQ) return;
+    this._tickMsQ = q;
+    ms = q;
     const r = 20.0 / ms;
     this._rate = r;
     this._fSurge = Math.pow(0.88, r);
@@ -708,6 +730,7 @@ export class SelfSpectrumEngine {
     }
     if (typeof patch.idleBreathe === "boolean") this.idleBreathe = patch.idleBreathe;
     this._syncDisplay();
+    this._tickMsQ = -1;
   }
 
   /** 设置音色四波段（改后重建权重） */
@@ -766,7 +789,23 @@ export class SelfSpectrumEngine {
     this.hfEnv = 0; this.hiMa = 0; this.hiLoMa = 0; this.lowRise = 0; this.hfLow = 0;
     this.beatEnv = 0;
     this.heights.fill(0);
+    this.lastPeaks.fill(0);
+    this.mag.fill(0);
+    this.heightsF64.fill(0);
     this.comp.fill(0);
+    this.spreadBuf.fill(0);
+    this.spreadPing.fill(0);
+    this.spreadPong.fill(0);
+    this.shapedBuf.fill(0);
+    this.onsetBoost.fill(0);
+    this.tonal.fill(0);
+    this.tonalBoost.fill(0);
+    this.surgeBoost.fill(0);
+    this.crest.fill(0);
+    this._crestDirty = false;
+    this.magSm.fill(0);
+    this._re.fill(0);
+    this._im.fill(0);
     this._idleTick = 0;
     return this;
   }
@@ -813,13 +852,28 @@ export class SelfSpectrumEngine {
     }
     const n = this.maKernel.length;
     const m = L - n + 1;                      // np.convolve(short, kernel, 'valid')
+    if (m <= 0) {
+      this.hfEnv *= this._fHfDecay;
+      this.lowRise = 0.0;
+      return;
+    }
     if (this.maBuf.length < m) this.maBuf = new Float64Array(m);
     const ma = this.maBuf;
     const start = x.length - L;
-    for (let i = 0; i < m; i++) {
-      let acc = 0;
-      for (let j = 0; j < n; j++) acc += this.maKernel[n - 1 - j] * x[start + i + j];
-      ma[i] = acc;
+    if (this._maUniform) {
+      /* 均匀核等价的 O(L) 路径：前缀和按 L+1 按需扩容（shortSize 可被改大） */
+      if (this._hfPrefix.length < L + 1) this._hfPrefix = new Float64Array(L + 1);
+      const prefix = this._hfPrefix;
+      prefix[0] = 0;
+      for (let k = 0; k < L; k++) prefix[k + 1] = prefix[k] + x[start + k];
+      const invN = 1.0 / n;
+      for (let i = 0; i < m; i++) ma[i] = (prefix[i + n] - prefix[i]) * invN;
+    } else {
+      for (let i = 0; i < m; i++) {
+        let acc = 0;
+        for (let j = 0; j < n; j++) acc += this.maKernel[n - 1 - j] * x[start + i + j];
+        ma[i] = acc;
+      }
     }
     let accL = 0;
     for (let i = 0; i < m; i++) accL += ma[i] * ma[i];
@@ -847,13 +901,8 @@ export class SelfSpectrumEngine {
     framePk += 1e-12;
     const fl = Math.max(0.0, Math.min(0.95, this.timbreFloor));
     const pw = Math.max(0.2, this.timbrePow);
-    const dom = (x: number) => {
-      const t = (x / framePk - fl) / Math.max(1e-6, 1.0 - fl);
-      const c = t < 0 ? 0 : (t > 1 ? 1 : t);
-      return Math.pow(c, pw);
-    };
-    const ws = [this._wKick, this._wBass, this._wVocal, this._wCymbal];
-    const pks = new Float64Array(4);
+    const ws = this._ws;
+    const pks = this._pks;
     for (let t = 0; t < 4; t++) {
       const w = ws[t];
       let mx = 0;
@@ -861,8 +910,8 @@ export class SelfSpectrumEngine {
       pks[t] = mx;
     }
     for (let t = 0; t < 4; t++) this.timbreMa[t] += this._fTimbreMa * (pks[t] - this.timbreMa[t]);
-    const rel = new Float64Array(4);
-    const doms = new Float64Array(4);
+    const rel = this._rel;
+    const doms = this._doms;
     for (let t = 0; t < 4; t++) {
       let r = (pks[t] / Math.max(this.timbreMa[t], 1e-9) - 1.0) / 0.8;
       r = r < 0 ? 0 : (r > 1 ? 1 : r);
@@ -872,13 +921,15 @@ export class SelfSpectrumEngine {
       const pComp = t === 2 ? Math.min(framePk, pks[2] * 2.6)
                   : t === 3 ? Math.min(framePk, pks[3] * 3.8)
                   : pks[t];
-      doms[t] = dom(pComp);
+      const tt = (pComp / framePk - fl) / Math.max(1e-6, 1.0 - fl);
+      const c = tt < 0 ? 0 : (tt > 1 ? 1 : tt);
+      doms[t] = Math.pow(c, pw);
     }
     let kickHit = Math.max(0.0, this.lowRise) * 1.8;
     kickHit = kickHit < 0 ? 0 : (kickHit > 1 ? 1 : kickHit);
     const actLvl3 = Math.max(rel[2], doms[2]);
     const actLvl4 = Math.max(rel[3], doms[3]);
-    const act = new Float32Array(4);
+    const act = this._act;
     act[0] = Math.max(kickHit * doms[1], kickHit * rel[1]);       // 鼓：低频突增且低频主导
     act[1] = doms[1] * (1.0 - kickHit);                           // 贝斯：低频铺底
     act[2] = actLvl3;                                             // 人声/旋律
@@ -1028,7 +1079,7 @@ export class SelfSpectrumEngine {
         this._idlePattern();
       } else {
         this.smooth.fill(0);
-        for (let i = 0; i < B; i++) this.peaks[i] *= this.peakFall;
+        for (let i = 0; i < B; i++) this.peaks[i] *= this._fPeak;
         this.heights.fill(0);
         for (let i = 0; i < B; i++) this.lastPeaks[i] = this.peaks[i];
       }
@@ -1048,7 +1099,7 @@ export class SelfSpectrumEngine {
     if (peak <= 1e-12) {
       for (let i = 0; i < B; i++) {
         this.smooth[i] *= 0.8;
-        this.peaks[i] *= this.peakFall;
+        this.peaks[i] *= this._fPeak;
         this.heights[i] = this.smooth[i];
         this.lastPeaks[i] = this.peaks[i];
       }
@@ -1143,10 +1194,22 @@ export class SelfSpectrumEngine {
     } else {
       this.slidePos = Math.max(0.0, this.slidePos - this.slideSpeed * this._rate);
     }
-    for (let b = 0; b < B; b++) {
-      const anchor = this.surge * this._surgeShape[b];
-      this.surgeBoost[b] = 1 + this.surgeAmp * anchor;
-      this.crest[b] = this.slideAmp * Math.exp(-0.5 * Math.pow((b - this.slidePos) / CREST_WIDTH, 2));
+    if (this.slideAmp > 0) {
+      for (let b = 0; b < B; b++) {
+        const anchor = this.surge * this._surgeShape[b];
+        this.surgeBoost[b] = 1 + this.surgeAmp * anchor;
+        this.crest[b] = this.slideAmp * Math.exp(-0.5 * Math.pow((b - this.slidePos) / CREST_WIDTH, 2));
+      }
+      this._crestDirty = true;
+    } else {
+      for (let b = 0; b < B; b++) {
+        const anchor = this.surge * this._surgeShape[b];
+        this.surgeBoost[b] = 1 + this.surgeAmp * anchor;
+      }
+      if (this._crestDirty) {
+        this.crest.fill(0);
+        this._crestDirty = false;
+      }
     }
 
     /* 7) shaped = comp×onset×tonal×surge + crest×crestAmp +（tilt）＋（音色）＋（AGC）＋（右细节） */
@@ -1168,11 +1231,10 @@ export class SelfSpectrumEngine {
         const s32 = Math.fround(shaped[i]);
         this.agcEnv[i] = Math.fround(this.agcEnv[i] + Math.fround(fAgc * (s32 - this.agcEnv[i])));
       }
-      let cnt = 0;
-      for (let i = 0; i < B; i++) if (this._agcRegion[i]) cnt++;
+      const cnt = this._agcCount;
       if (cnt > 0) {
         /* 60 分位（numpy.percentile 线性插值法） */
-        const vals = new Float64Array(cnt);
+        const vals = this._agcVals.subarray(0, cnt);
         let w = 0;
         for (let i = 0; i < B; i++) if (this._agcRegion[i]) vals[w++] = this.agcEnv[i];
         vals.sort();

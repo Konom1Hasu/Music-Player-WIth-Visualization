@@ -149,7 +149,10 @@ export async function decodeMonoPcm(
     if (!Ctor) return null;
     /* 目标上下文采样率 = 原生率 → decodeAudioData 的重采样器成为恒等（无重采样） */
     const oac = new Ctor(1, 1, rate);
-    const buf = await oac.decodeAudioData(bytes);
+    /* ★ 只把副本交给解码器：decodeAudioData 按规范会 detach 传入的 ArrayBuffer。
+       原 bytes 若被 detach，共享同一份字节的 blobUrlOf（acquireTrackBytes）会拿到
+       byteLength === 0 → 返回空串 → 误报「播放异常」。parseSampleRate 的 view 已在拷贝前读完。 */
+    const buf = await oac.decodeAudioData(bytes.slice(0));
     rate = buf.sampleRate || rate;
     const ch = buf.numberOfChannels;
     const n = buf.length;

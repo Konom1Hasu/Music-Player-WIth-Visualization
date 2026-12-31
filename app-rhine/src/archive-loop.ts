@@ -56,21 +56,34 @@ export function selectionCell(
 // Preserve the reference animation's original first 160 instances. The four
 // extra columns form a hidden margin on either side during interactive use.
 export function poolCell(index: number): ArchiveCell {
-  return {
-    lane: POOL_LANES[Math.floor(index / LOOP_ROWS)],
-    row: index % LOOP_ROWS,
-  };
+  return poolCellInto(index, { lane: 0, row: 0 });
 }
 
 export function visibleCell(index: number, center: ArchiveCell): ArchiveCell {
-  return {
-    lane: nearestOccurrence(
-      POOL_LANES[Math.floor(index / LOOP_ROWS)],
-      center.lane,
-      LOOP_COLUMNS,
-    ),
-    row: nearestOccurrence(index % LOOP_ROWS, center.row, LOOP_ROWS),
-  };
+  return visibleCellInto(index, center.lane, center.row, { lane: 0, row: 0 });
+}
+
+// In-place variants for per-frame updates: write into `out` instead of
+// allocating a new cell object.
+export function poolCellInto(index: number, out: ArchiveCell): ArchiveCell {
+  out.lane = POOL_LANES[Math.floor(index / LOOP_ROWS)];
+  out.row = index % LOOP_ROWS;
+  return out;
+}
+
+export function visibleCellInto(
+  index: number,
+  centerLane: number,
+  centerRow: number,
+  out: ArchiveCell,
+): ArchiveCell {
+  out.lane = nearestOccurrence(
+    POOL_LANES[Math.floor(index / LOOP_ROWS)],
+    centerLane,
+    LOOP_COLUMNS,
+  );
+  out.row = nearestOccurrence(index % LOOP_ROWS, centerRow, LOOP_ROWS);
+  return out;
 }
 
 export function cellKey(cell: ArchiveCell) {
