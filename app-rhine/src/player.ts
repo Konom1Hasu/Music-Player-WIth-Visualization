@@ -69,6 +69,7 @@ const desktop = (window as any).desktop as
       convertNcm?: (buf: ArrayBuffer) => Promise<any>;
       readCover?: (arg: { path: string }) => Promise<any>;
       findLyrics?: (p: string, t: string, a: string) => Promise<string | null>;
+      fetchOnlineLyrics?: (arg: { title: string; artist?: string; duration?: number; neteaseId?: number }) => Promise<any>;
       scanBiliCache?: () => Promise<any>;
       prepareBiliAudio?: (p: string, force?: boolean) => Promise<any>;
       keepBiliAudio?: (p: string) => Promise<any>;
@@ -1725,8 +1726,15 @@ async function addFiles(fileList: FileList | File[]) {
           persist(song);
           // 歌词是异步补上的：通知详情区重绘一次歌词页签
           if (song.id === currentId) window.dispatchEvent(new CustomEvent("rhine-lyrics"));
+        } else if (desktop?.fetchOnlineLyrics) {
+          // 本地没找到 .lrc：静默联网抓一次词（不打扰正在批量导入的用户）
+          void queueAutoOnlineLyrics(song);
         }
-      }).catch(() => {});
+      }).catch(() => {
+        if (desktop?.fetchOnlineLyrics) void queueAutoOnlineLyrics(song);
+      });
+    } else if (desktop?.fetchOnlineLyrics) {
+      void queueAutoOnlineLyrics(song);
     }
   }
   notify();
@@ -1934,6 +1942,8 @@ export async function importBili() {
     };
     songs.push(song);
     persist(song);
+    /* B 站缓存的标题常带括号/杂项，本地不会带 .lrc；静默在线试抓一次，抓不到也不报错 */
+    if (!song.lrc && desktop?.fetchOnlineLyrics) void queueAutoOnlineLyrics(song);
     added++;
   }
   notify();
@@ -2906,6 +2916,130 @@ function syncLyricList(
   list.style.transform = `translateY(${Math.round(dy)}px)`;
 }
 
+/* ---------- 在线抓词（主进程联网搜歌，拉回原文 LRC + 译文 tlyric） ---------- */
+const fetchingLyricsIds = new Set<string>();
+interface OnlineLyricCandidate {
+  id: number;
+  name: string;
+  artists: string;
+  duration: number;
+}
+/* 连续点「搜词」时按序切换候选版本：记住上次搜到的候选表与当前下标，只在内存里 */
+const onlineLyricCycle = new Map<string, { list: OnlineLyricCandidate[]; index: number }>();
+/* 后台静默抓词串行排队：批量导入几十上百首时不至于同时打出上百个请求招风控 */
+let autoLyricQueue: Promise<unknown> = Promise.resolve();
+function queueAutoOnlineLyrics(s: Song): Promise<unknown> {
+  autoLyricQueue = autoLyricQueue
+    .then(() => fetchOnlineLyricsForSong(s, { silent: true }))
+    .catch(() => {});
+  return autoLyricQueue;
+}
+
+/** 只更新详情区按钮的忙碌态（若正在看的不是这首歌就不动） */
+function applyFetchLyricBtnState() {
+  const shown = detailSong();
+  const btn = document.querySelector<HTMLElement>('[data-action="fetch-online-lyrics"]');
+  if (!btn) return;
+  const busy = Boolean(shown && fetchingLyricsIds.has(shown.id));
+  btn.classList.toggle("loading", busy);
+  btn.textContent = busy ? "搜词…" : "搜词";
+  if (busy) btn.setAttribute("disabled", "disabled");
+  else btn.removeAttribute("disabled");
+}
+
+/** 为一首歌联网抓词：写入 s.lrc / s.tlrc → 落库 → 刷新歌词缓存与视图。
+ *  opts.silent：后台自动抓词，不弹 toast；
+ *  opts.cycleNext：用户手动再点一次「搜词」，优先换下一个候选版本，没有下一页就重新搜。 */
+export async function fetchOnlineLyricsForSong(
+  s: Song,
+  opts?: { silent?: boolean; cycleNext?: boolean },
+): Promise<boolean> {
+  const silent = Boolean(opts?.silent);
+  const cycleNext = Boolean(opts?.cycleNext);
+  if (!s) return false;
+  if (!desktop?.fetchOnlineLyrics) {
+    if (!silent) toast("在线抓词需在桌面版使用");
+    return false;
+  }
+  if (fetchingLyricsIds.has(s.id)) return false;
+  if (!String(s.title || "").trim()) {
+    if (!silent) toast("这首歌缺少歌名，没法在线搜词");
+    return false;
+  }
+  const cycle = onlineLyricCycle.get(s.id);
+  let useId: number | undefined;
+  if (cycleNext && cycle && cycle.list.length && cycle.index + 1 < cycle.list.length) {
+    cycle.index++;
+    useId = cycle.list[cycle.index].id;
+  }
+  fetchingLyricsIds.add(s.id);
+  applyFetchLyricBtnState();
+  try {
+    const res: any = await desktop.fetchOnlineLyrics({
+      title: s.title,
+      artist: s.artist,
+      duration: s.duration,
+      ...(useId ? { neteaseId: useId } : {}),
+    });
+    if (!res || !res.ok) {
+      if (!silent) toast(res && res.error ? `在线搜词失败：${res.error}` : "在线搜词失败");
+      return false;
+    }
+    /* 候选表：本轮是重新搜到的就换新表；按 neteaseId 翻页时保留原表 */
+    if (!useId && Array.isArray(res.candidates) && res.candidates.length) {
+      const list: OnlineLyricCandidate[] = res.candidates
+        .filter((c: any) => c && Number(c.id) > 0)
+        .map((c: any) => ({
+          id: Number(c.id),
+          name: String(c.name || ""),
+          artists: String(c.artists || ""),
+          duration: Number(c.duration) || 0,
+        }));
+      if (list.length) {
+        const idx = list.findIndex((c) => c.id === Number(res.id));
+        onlineLyricCycle.set(s.id, { list, index: idx >= 0 ? idx : 0 });
+      }
+    }
+    /* 旧译文不得残留：新歌词没带 tlrc 就清掉，免得和原文错位 */
+    s.lrc = res.lrc || undefined;
+    s.tlrc = res.tlrc || undefined;
+    persist(s);
+    if (lrcCache && lrcCache.id === s.id) lrcCache = null;
+    /* 只有详情区正显示这首歌时才动视图状态；后台抓别的歌不打断当前歌词滚动 */
+    if (detailSong()?.id === s.id) {
+      lyricListId = "";
+      lyricLastActive = -1;
+      lastSingleLyricSig = "";
+      /* 行数可能变少：游标必须归零，否则单行字幕会读到 undefined 行 */
+      lyricCursor = 0;
+      lyricCursorId = "";
+      stepLyrics();
+    }
+    if (s.id === currentId) window.dispatchEvent(new CustomEvent("rhine-lyrics"));
+    if (!silent) {
+      const label = `${res.name || s.title}${res.artists ? " - " + res.artists : ""}`;
+      const hasTrans = Boolean(res.tlrc && String(res.tlrc).trim());
+      toast(`已匹配歌词：${label}${hasTrans ? "（含译文）" : "（暂无译文）"}`);
+    }
+    return true;
+  } catch (err) {
+    if (!silent) toast("在线搜词失败：" + (err instanceof Error ? err.message : String(err)));
+    return false;
+  } finally {
+    fetchingLyricsIds.delete(s.id);
+    applyFetchLyricBtnState();
+  }
+}
+/** 详情区「搜词」按钮入口：按当前展示的曲目抓词；连续点会轮换候选版本。 */
+export function fetchCurrentOnlineLyrics(): void {
+  const s = detailSong();
+  if (!s) {
+    toast("详情区没有曲目");
+    return;
+  }
+  void fetchOnlineLyricsForSong(s, { cycleNext: true });
+}
+
 /** 歌词模式下点击某行 → 跳到那一行。
     刻意**不**自动起播：用户可能只是在浏览歌词，突然放声会吓一跳。
     要听的话点播放条就行 —— 跳转已经把进度放到了那句的开头。
@@ -3364,6 +3498,8 @@ function detailViewBarMarkup(): string {
     选中态由 aria-pressed 与 .on 类表达 —— 中文标签能同时看见，不用猜。 */
 function detailViewToggleMarkup(): string {
   const on = detailView === "lyric";
+  const shown = detailSong();
+  const fetching = Boolean(shown && fetchingLyricsIds.has(shown.id));
   return (
     `<div class="view-switch-tools">` +
     `<div class="view-toggle" id="p-view-toggle" role="group" aria-label="右侧显示内容" aria-pressed="${on}">` +
@@ -3371,6 +3507,7 @@ function detailViewToggleMarkup(): string {
     `<button type="button" data-action="view-lyric"${on ? ' class="on"' : ""}>歌词</button>` +
     `</div>` +
     `<button type="button" class="view-trans-btn${lyricTrans ? " on" : ""}" data-action="toggle-lyric-trans" aria-pressed="${lyricTrans}" title="显示/隐藏歌词翻译">译</button>` +
+    `<button type="button" class="view-fetch-btn${fetching ? " loading" : ""}" data-action="fetch-online-lyrics" title="在线匹配歌词与译文"${fetching ? " disabled" : ""}>${fetching ? "搜词…" : "搜词"}</button>` +
     `</div>`
   );
 }

@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const crypto = require('crypto');
 const http = require('http');
+const https = require('https');
 const { spawn } = require('child_process');
 
 /* ================= 内嵌封面 =================
@@ -843,6 +844,185 @@ ipcMain.handle('find-lyrics', (e, filePath, title, artist) => {
     }
     return null;
   } catch (e) { return null; }
+});
+
+/* ================= 在线抓词（网易云公开接口） =================
+   本地歌词文件找不到时，由主进程代渲染层联网搜歌，把原文 LRC 和译文 tlyric 一并拉回来。
+   只用 Node 内置 https，不引第三方依赖；只在主进程发请求，渲染层拿不到任意 URL 的请求能力。
+   ★ 接口实测（2026-12-31）：/api/search/get/web 与 /api/song/lyric 带 UA + Referer 直连可用。 */
+const NETEASE_HEADERS = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
+  'Referer': 'https://music.163.com/',
+  'Accept': 'application/json, text/plain, */*',
+};
+function httpsGetJson(url, timeoutMs = 8000) {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    let timer = null;
+    const finish = (ok, val) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      if (ok) resolve(val); else reject(val);
+    };
+    let req;
+    try {
+      req = https.get(url, { headers: NETEASE_HEADERS }, (res) => {
+        const chunks = [];
+        let size = 0;
+        res.on('data', (c) => {
+          size += c.length;
+          if (size > 2 * 1024 * 1024) {
+            finish(false, new Error('响应过大'));
+            try { req.destroy(); } catch (err) { /* ignore */ }
+            try { res.destroy(); } catch (err) { /* ignore */ }
+            return;
+          }
+          chunks.push(c);
+        });
+        res.on('end', () => {
+          if (res.statusCode && (res.statusCode < 200 || res.statusCode >= 300)) {
+            finish(false, new Error('HTTP ' + res.statusCode));
+            return;
+          }
+          try {
+            finish(true, JSON.parse(Buffer.concat(chunks).toString('utf8')));
+          } catch (err) {
+            finish(false, new Error('响应解析失败'));
+          }
+        });
+        res.on('error', (err) => finish(false, err));
+      });
+    } catch (err) {
+      finish(false, err);
+      return;
+    }
+    timer = setTimeout(() => {
+      finish(false, new Error('请求超时'));
+      try { req.destroy(); } catch (err) { /* ignore */ }
+    }, timeoutMs);
+    req.on('error', (err) => finish(false, err));
+  });
+}
+/* 搜索/匹配用的归一化文本：去空白与常见标点，只比字面内容 */
+function lyricNorm(s) {
+  return String(s || '').toLowerCase().replace(/[\s\-_—–~·,，。.!！?？'"“”‘’()（）\[\]【】]/g, '');
+}
+/* 二次回落查询词：去掉括号后缀与 feat. 说明 */
+function cleanLyricTitle(t) {
+  let s = String(t || '');
+  s = s.replace(/[\(（\[【][^\)）\]】]*[\)）\]】]/g, ' ');
+  s = s.replace(/\b(?:feat|ft)\.?\s+.*$/i, ' ');
+  return s.replace(/\s+/g, ' ').trim();
+}
+/* 候选打分：歌名/歌手匹配加分，时长接近加分、差太远扣分，伴奏版在非伴奏原曲下扣分 */
+function scoreLyricCandidate(item, title, artist, duration) {
+  const name = String(item.name || '');
+  const artists = (item.artists || item.ar || []).map((a) => (a && a.name) || '').filter(Boolean);
+  let score = 0;
+  const nName = lyricNorm(name);
+  const nTitle = lyricNorm(title);
+  if (nTitle && nName) {
+    if (nName === nTitle) score += 20;
+    else if (nName.includes(nTitle) || nTitle.includes(nName)) score += 12;
+  }
+  const nArtist = lyricNorm(artist);
+  if (nArtist && artists.length) {
+    if (artists.some((a) => {
+      const na = lyricNorm(a);
+      return na && (na === nArtist || na.includes(nArtist) || nArtist.includes(na));
+    })) score += 10;
+  }
+  const durSec = (Number(item.duration || item.dt) || 0) / 1000;
+  if (duration > 5 && durSec > 0) {
+    const diff = Math.abs(durSec - duration);
+    if (diff <= 3) score += 15;
+    else if (diff > 15) score -= 10;
+  }
+  const instRe = /inst\.?|伴奏|off\s*vocal|instrumental|karaoke|カラオケ/i;
+  if (!instRe.test(title) && instRe.test(name)) score -= 25;
+  return score;
+}
+function hasLyricText(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  if (/\[\d{1,2}:\d{1,2}(?:[.:]\d{1,3})?\]/.test(s)) return true;
+  return s.split(/\r?\n/).some((l) => l.trim().length > 0);
+}
+ipcMain.handle('fetch-online-lyrics', async (e, arg) => {
+  if (!isTrustedSender(e)) return UNAUTHORIZED;
+  const input = arg && typeof arg === 'object' ? arg : {};
+  const title = String(input.title || '').trim();
+  const artist = String(input.artist || '').trim();
+  const duration = Number(input.duration) || 0;
+  let neteaseId = Number(input.neteaseId) || 0;
+  let picked = null;
+  let candidates = [];
+  try {
+    if (!(neteaseId > 0)) {
+      if (!title) return { ok: false, error: '缺少歌名' };
+      const queries = [];
+      const q1 = [title, artist].filter(Boolean).join(' ').trim();
+      if (q1) queries.push(q1);
+      const cleaned = cleanLyricTitle(title);
+      if (cleaned && lyricNorm(cleaned) && lyricNorm(cleaned) !== lyricNorm(title)) {
+        const q2 = [cleaned, artist].filter(Boolean).join(' ').trim();
+        if (q2 && q2 !== q1) queries.push(q2);
+      }
+      let ranked = null;
+      let lastErr = null;
+      for (const q of queries) {
+        let res;
+        try {
+          res = await httpsGetJson('https://music.163.com/api/search/get/web?s=' + encodeURIComponent(q) + '&type=1&limit=8');
+        } catch (err) {
+          lastErr = err;
+          continue;
+        }
+        const songsList = res && res.result && Array.isArray(res.result.songs) ? res.result.songs : [];
+        const cands = [];
+        for (const item of songsList) {
+          if (!item || !item.id || !item.name) continue;
+          const artists = (item.artists || item.ar || []).map((a) => (a && a.name) || '').filter(Boolean).join(' / ');
+          const durMs = Number(item.duration || item.dt) || 0;
+          cands.push({
+            id: Number(item.id),
+            name: String(item.name),
+            artists,
+            duration: Math.round(durMs / 1000),
+            _score: scoreLyricCandidate(item, title, artist, duration),
+          });
+        }
+        if (!cands.length) continue;
+        cands.sort((a, b) => b._score - a._score);
+        ranked = cands;
+        break;
+      }
+      if (!ranked || !ranked.length) {
+        if (lastErr) return { ok: false, error: '搜索请求失败：' + (lastErr.message || String(lastErr)) };
+        return { ok: false, error: '没有搜到匹配的歌曲' };
+      }
+      picked = ranked[0];
+      neteaseId = picked.id;
+      candidates = ranked.slice(0, 5).map((c) => ({ id: c.id, name: c.name, artists: c.artists, duration: c.duration }));
+    }
+    const lr = await httpsGetJson('https://music.163.com/api/song/lyric?id=' + neteaseId + '&lv=1&tv=1&kv=1');
+    const lrc = (lr && lr.lrc && lr.lrc.lyric) || '';
+    const tlrc = (lr && lr.tlyric && lr.tlyric.lyric) || '';
+    if (!hasLyricText(lrc) && !hasLyricText(tlrc)) return { ok: false, error: '该曲目暂无在线歌词' };
+    return {
+      ok: true,
+      id: neteaseId,
+      name: picked ? picked.name : title,
+      artists: picked ? picked.artists : artist,
+      duration: picked ? picked.duration : Math.round(duration),
+      lrc,
+      tlrc,
+      candidates,
+    };
+  } catch (err) {
+    return { ok: false, error: '在线歌词请求失败：' + ((err && err.message) || String(err)) };
+  }
 });
 
 /* ================= NCM 解密（整合 ncmdump 功能） =================

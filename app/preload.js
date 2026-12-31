@@ -47,6 +47,8 @@ contextBridge.exposeInMainWorld('desktop', {
   },
   // 在当前目录及上级目录搜索并绑定歌词（返回 .lrc 文本，找不到返回 null）
   findLyrics: (filePath, title, artist) => ipcRenderer.invoke('find-lyrics', filePath, title, artist),
+  // 在线抓词：主进程联网搜歌并拉取原文 + 译文 → { ok, id, name, artists, duration, lrc, tlrc, candidates } | { ok:false, error }
+  fetchOnlineLyrics: (arg) => ipcRenderer.invoke('fetch-online-lyrics', arg),
   // NCM 解密：传入 .ncm 文件字节，返回 { bytes, ext, title, artist, album } 或 { error }
   convertNcm: (buf) => ipcRenderer.invoke('convert-ncm', buf),
   // B 站缓存：弹出文件夹选择框 → { ok, dir, items:[{title,artist,audioPath,path,cover,...}] } | { canceled } | { error }

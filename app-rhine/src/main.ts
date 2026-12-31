@@ -58,6 +58,7 @@ import {
   disposeDetailViz,
   setVizMinimized,
   toggleLyricTrans,
+  fetchCurrentOnlineLyrics,
 } from "./player";
 import { TerminalAudio } from "./audio";
 import { audioSettingsMarkup } from "./audio-settings";
@@ -930,6 +931,8 @@ document.addEventListener("click", (e) => {
   if (action === "view-lyric") setDetailView("lyric");
   /* 歌词译文开关：只改状态与 DOM 类名，列表/单行字幕在 player 内部重算 */
   if (action === "toggle-lyric-trans") toggleLyricTrans();
+  /* 在线抓词：按详情区当前曲目联网搜歌拉原文+译文；连续点「搜词」轮换下一个候选版本 */
+  if (action === "fetch-online-lyrics") void fetchCurrentOnlineLyrics();
   /* 把还没固化的 B 站曲目补齐到播放器内部（源缓存删掉也能播的保障） */
   if (action === "solidify-all") void solidifyAllMissing();
   if (action === "edit-track") startEditing();

@@ -3040,6 +3040,29 @@ body.rhine-night .p-search-row input {
   color: #252820;
   background: #e0dcd3;
 }
+.view-fetch-btn {
+  appearance: none;
+  border: 1px solid #c6c1b6;
+  border-radius: 999px;
+  background: #ece8e1;
+  padding: 5px 11px;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: 0.9px;
+  color: #77756b;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease, opacity 0.18s ease;
+}
+.view-fetch-btn:not(:disabled):hover {
+  color: #252820;
+  background: #e0dcd3;
+}
+.view-fetch-btn.loading,
+.view-fetch-btn:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
 /* ---------- 歌词滚动列表 ---------- */
 .lyric-scroll {
   position: absolute;
@@ -3305,6 +3328,15 @@ body.theme-dark .view-trans-btn.on {
   color: #1d1f19;
 }
 body.theme-dark .view-trans-btn:not(.on):hover {
+  color: #f0eee5;
+  background: #3a3e34;
+}
+body.theme-dark .view-fetch-btn {
+  background: #2a2d26;
+  border-color: #4a4e42;
+  color: #9a9487;
+}
+body.theme-dark .view-fetch-btn:not(:disabled):hover {
   color: #f0eee5;
   background: #3a3e34;
 }
