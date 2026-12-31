@@ -47,6 +47,7 @@ export interface Song {
   plays: number;
   pos: number;
   lrc?: string;
+  tlrc?: string;
   order: number;
   /* B 站缓存专用：
      · s.path      = 原始 .m4s 路径（外部缓存目录，随时可能被清理）
@@ -1949,7 +1950,12 @@ let nowTitleEl: HTMLElement | null = null;
 let nowArtistEl: HTMLElement | null = null;
 let specEl: HTMLElement | null = null;
 let toastTimer: number | undefined;
-let lrcCache: { id: string; lines: { t: number; txt: string }[] } | null = null;
+interface LyricLine {
+  t: number;
+  txt: string;
+  trans?: string;
+}
+let lrcCache: { id: string; lrc?: string; tlrc?: string; lines: LyricLine[] } | null = null;
 const SPEC_BARS = 52;
 
 /** 终端把整套界面挂在 #stage（1920×1080，按窗口等比缩放）里；
@@ -2658,22 +2664,104 @@ document.addEventListener("visibilitychange", () => {
 });
 
 /* ---------- 歌词 ---------- */
-function lrcLines(s: Song | null): { t: number; txt: string }[] {
-  if (!s || !s.lrc) return [];
-  if (lrcCache && lrcCache.id === s.id) return lrcCache.lines;
-  const mm = /\[(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?\]/;
-  const lines: { t: number; txt: string }[] = [];
-  s.lrc.split(/\r?\n/).forEach((line) => {
-    const m = line.match(mm);
-    if (m) {
-      const t = +m[1] * 60 + +m[2] + +(m[3] || 0) / 1000;
-      const txt = line.replace(/\[[^\]]*\]/g, "").trim();
-      if (txt) lines.push({ t, txt });
+function parseRawLrc(raw: string): { t: number; txt: string }[] {
+  const mm = /\[(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+  const out: { t: number; txt: string }[] = [];
+  raw.split(/\r?\n/).forEach((line) => {
+    const times: number[] = [];
+    let m: RegExpExecArray | null;
+    mm.lastIndex = 0;
+    while ((m = mm.exec(line))) {
+      times.push(+m[1] * 60 + +m[2] + +(m[3] || 0) / 1000);
     }
+    if (!times.length) return;
+    const txt = line.replace(/\[[^\]]*\]/g, "").trim();
+    if (!txt) return;
+    for (const t of times) out.push({ t, txt });
   });
-  lines.sort((a, b) => a.t - b.t);
-  lrcCache = { id: s.id, lines };
-  return lines;
+  /* 稳定排序：时间相同的行保持原始出现顺序（ES2019+ sort 稳定） */
+  out.sort((a, b) => a.t - b.t);
+  return out;
+}
+function lrcLines(s: Song | null): LyricLine[] {
+  if (!s || (!s.lrc && !s.tlrc)) return [];
+  if (lrcCache && lrcCache.id === s.id && lrcCache.lrc === s.lrc && lrcCache.tlrc === s.tlrc)
+    return lrcCache.lines;
+  const merged: LyricLine[] = [];
+  const rawLines = s.lrc ? parseRawLrc(s.lrc) : [];
+  if (!rawLines.length && s.tlrc) {
+    /* 只有独立译文、没有原文：直接把 tlrc 当行展示 */
+    for (const r of parseRawLrc(s.tlrc)) merged.push({ t: r.t, txt: r.txt });
+  } else {
+    /* ① 同文件双语合并：时间戳相同（容差 0.05s）的相邻两行，第二行当译文 */
+    for (const cur of rawLines) {
+      const prev = merged[merged.length - 1];
+      if (prev && Math.abs(cur.t - prev.t) <= 0.05 && prev.trans === undefined) {
+        if (cur.txt === prev.txt) continue;
+        prev.trans = cur.txt;
+        continue;
+      }
+      merged.push({ t: cur.t, txt: cur.txt });
+    }
+    /* ② 独立 tlrc 合并：双指针找时间最近的未用译文行（容差 0.08s） */
+    if (s.tlrc && merged.length > 0) {
+      const tr = parseRawLrc(s.tlrc);
+      const used: boolean[] = new Array(tr.length).fill(false);
+      let ti = 0;
+      for (const line of merged) {
+        if (line.trans !== undefined) continue;
+        while (ti < tr.length && tr[ti].t < line.t - 0.08) ti++;
+        let best = -1;
+        let bestDiff = Infinity;
+        for (let j = ti; j < tr.length && tr[j].t <= line.t + 0.08; j++) {
+          if (used[j]) continue;
+          const d = Math.abs(tr[j].t - line.t);
+          if (d <= 0.08 && d < bestDiff) {
+            best = j;
+            bestDiff = d;
+          }
+        }
+        if (best >= 0) {
+          used[best] = true;
+          if (tr[best].txt !== line.txt) line.trans = tr[best].txt;
+        }
+      }
+    }
+  }
+  lrcCache = { id: s.id, lrc: s.lrc, tlrc: s.tlrc, lines: merged };
+  return merged;
+}
+/* ---------- 译文显示开关（默认开启，落 localStorage） ---------- */
+const LS_LYRIC_TRANS = "rhine-lyric-trans";
+let lyricTrans: boolean = (() => {
+  try {
+    return localStorage.getItem(LS_LYRIC_TRANS) !== "0";
+  } catch {
+    return true;
+  }
+})();
+export function getLyricTrans(): boolean {
+  return lyricTrans;
+}
+export function applyLyricTrans(): void {
+  const btn = document.querySelector<HTMLElement>('[data-action="toggle-lyric-trans"]');
+  if (!btn) return;
+  btn.classList.toggle("on", lyricTrans);
+  btn.setAttribute("aria-pressed", lyricTrans ? "true" : "false");
+}
+export function toggleLyricTrans(): void {
+  lyricTrans = !lyricTrans;
+  try {
+    localStorage.setItem(LS_LYRIC_TRANS, lyricTrans ? "1" : "0");
+  } catch {
+    /* 隐私模式下写不了，不影响本次会话 */
+  }
+  applyLyricTrans();
+  /* 译文开关会改变每行的高度，列表必须重建，中线重算 */
+  lyricListId = "";
+  lyricLastActive = -1;
+  lastSingleLyricSig = "";
+  stepLyrics();
 }
 /** 详情区只有一行"当前歌词"字幕：跟着播放进度整行替换，不做滚动列表。 */
 /* ★ 歌词游标：不再每次线性重扫。
@@ -2718,13 +2806,15 @@ function stepLyrics() {
     lyricCursor = 0;
     lyricListId = "";      // 换歌 → 歌词列表必须重建（行数与文本都变了）
     lyricLastActive = -1;
+    lastSingleLyricSig = "";
     if (list) list.style.transform = "";
   }
 
   if (!lines.length) {
-    const hint = s && s.lrc ? "" : "♪ 无歌词";
+    const hint = s && (s.lrc || s.tlrc) ? "" : "♪ 无歌词";
     if (el) {
       if (el.textContent !== hint) el.textContent = hint;
+      lastSingleLyricSig = "";
       el.classList.remove("on");
     }
     if (list && lyricListId !== "__empty__") {
@@ -2743,8 +2833,17 @@ function stepLyrics() {
 
   /* ---------- 模式一：单行字幕（可视化模式） ---------- */
   if (el) {
-    const text = lines[lyricCursor].txt;
-    if (el.textContent !== text) el.textContent = text;
+    const ln = lines[lyricCursor];
+    const trans = lyricTrans ? ln.trans : "";
+    const sig = `${lyricCursor}|${trans ? "1" : "0"}|${ln.txt}|${trans}`;
+    if (sig !== lastSingleLyricSig) {
+      lastSingleLyricSig = sig;
+      if (trans) {
+        el.innerHTML = `<span class="song-lyric-orig">${esc(ln.txt)}</span><span class="song-lyric-trans">${esc(trans)}</span>`;
+      } else {
+        el.textContent = ln.txt;
+      }
+    }
     el.classList.add("on");
   }
 
@@ -2760,10 +2859,11 @@ function stepLyrics() {
       · 调一次 transform 把当前行滚到中间 */
 let lyricListId = "";
 let lyricLastActive = -1;
+let lastSingleLyricSig = "";
 function syncLyricList(
   list: HTMLElement,
   s: Song | null,
-  lines: { t: number; txt: string }[],
+  lines: LyricLine[],
   active: number,
 ) {
   /* ① 构建：只在换歌时做一次。每行带 data-t（该行起始秒数），点击即可跳转。 */
@@ -2773,7 +2873,11 @@ function syncLyricList(
     list.innerHTML = lines
       .map(
         (ln, i) =>
-          `<div class="lyric-row" data-i="${i}" data-t="${ln.t}">${esc(ln.txt)}</div>`,
+          `<div class="lyric-row" data-i="${i}" data-t="${ln.t}">${
+            lyricTrans && ln.trans
+              ? `<span class="lyric-orig">${esc(ln.txt)}</span><span class="lyric-trans">${esc(ln.trans)}</span>`
+              : esc(ln.txt)
+          }</div>`,
       )
       .join("");
     list.style.transform = "";
@@ -3261,9 +3365,12 @@ function detailViewBarMarkup(): string {
 function detailViewToggleMarkup(): string {
   const on = detailView === "lyric";
   return (
+    `<div class="view-switch-tools">` +
     `<div class="view-toggle" id="p-view-toggle" role="group" aria-label="右侧显示内容" aria-pressed="${on}">` +
     `<button type="button" data-action="view-viz"${on ? "" : ' class="on"'}>可视化</button>` +
     `<button type="button" data-action="view-lyric"${on ? ' class="on"' : ""}>歌词</button>` +
+    `</div>` +
+    `<button type="button" class="view-trans-btn${lyricTrans ? " on" : ""}" data-action="toggle-lyric-trans" aria-pressed="${lyricTrans}" title="显示/隐藏歌词翻译">译</button>` +
     `</div>`
   );
 }
@@ -3563,6 +3670,7 @@ export function mountSongDetail(root: ParentNode) {
   /* 形态（可视化 / 歌词）写在 DOM 上 —— 详情区每次重绘都是新节点，
      类名不会自己跟过来，所以每次挂载都要重新应用一次。 */
   applyDetailView();
+  applyLyricTrans();
   /* ★ 记住"详情区现在展示的是哪一首"：歌词必须跟着展示的那一首走，
      而不是正在播放的那一首（用户可以在阵列里翻看不播的那首）。
      id 由 songDetailMarkup 打在 .song-viz 上，这里读回来。 */
@@ -3571,6 +3679,7 @@ export function mountSongDetail(root: ParentNode) {
   /* 列表是本轮新建的空壳，先把缓存签名清掉，逼 syncLyricList 重建一次 */
   lyricListId = "";
   lyricLastActive = -1;
+  lastSingleLyricSig = "";
   const listEl = (root as HTMLElement).querySelector?.("#p-lyric-list") as HTMLElement | null;
   if (listEl) {
     /* 点某一行 → 跳到那句。挂在容器上做事件委托，不为每行绑一个监听。 */

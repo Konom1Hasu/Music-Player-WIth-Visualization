@@ -3012,6 +3012,34 @@ body.rhine-night .p-search-row input {
   color: #252820;
   background: #e0dcd3;
 }
+.view-switch-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.view-trans-btn {
+  appearance: none;
+  border: 1px solid #c6c1b6;
+  border-radius: 999px;
+  background: #ece8e1;
+  padding: 5px 11px;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: 0.9px;
+  color: #77756b;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+}
+.view-trans-btn.on {
+  background: #252820;
+  border-color: #252820;
+  color: #f2f0ea;
+}
+.view-trans-btn:not(.on):hover {
+  color: #252820;
+  background: #e0dcd3;
+}
 /* ---------- 歌词滚动列表 ---------- */
 .lyric-scroll {
   position: absolute;
@@ -3073,6 +3101,22 @@ body.rhine-night .p-search-row input {
   border-left: 3px solid #252820;
   margin-left: -17px;
 }
+.lyric-orig {
+  display: block;
+}
+.lyric-trans {
+  display: block;
+  margin-top: 3px;
+  font-size: 13px;
+  line-height: 19px;
+  color: #8c8678;
+  font-weight: 400;
+}
+.lyric-row.on .lyric-trans {
+  font-size: 14px;
+  line-height: 21px;
+  color: #52554a;
+}
 .lyric-empty {
   padding: 200px 0;
   text-align: center;
@@ -3128,6 +3172,27 @@ body.rhine-night .p-search-row input {
 }
 body.rhine-night .song-lyric-line.on {
   color: #f0eee5;
+}
+/* 单行字幕带译文时：原文一行超长省略，译文在下面一行小字展示 */
+.song-lyric-line .song-lyric-orig {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.song-lyric-line .song-lyric-trans {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 400;
+  color: #8c8678;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+body.rhine-night .song-lyric-line .song-lyric-trans {
+  color: #9a9487;
 }
 
 /* ============================================================
@@ -3202,6 +3267,15 @@ body.theme-dark .lyric-row.on {
   color: #f2f0ea;
   border-left-color: #f2f0ea;
 }
+body.theme-dark .lyric-trans {
+  color: #787c70;
+}
+body.theme-dark .lyric-row.on .lyric-trans {
+  color: #bcbfb1;
+}
+body.theme-dark .song-lyric-line .song-lyric-trans {
+  color: #787c70;
+}
 body.theme-dark .lyric-empty {
   color: #7c8074;
 }
@@ -3217,6 +3291,20 @@ body.theme-dark .view-toggle button.on {
   color: #1d1f19;
 }
 body.theme-dark .view-toggle button:not(.on):hover {
+  color: #f0eee5;
+  background: #3a3e34;
+}
+body.theme-dark .view-trans-btn {
+  background: #2a2d26;
+  border-color: #4a4e42;
+  color: #9a9487;
+}
+body.theme-dark .view-trans-btn.on {
+  background: #eceadf;
+  border-color: #eceadf;
+  color: #1d1f19;
+}
+body.theme-dark .view-trans-btn:not(.on):hover {
   color: #f0eee5;
   background: #3a3e34;
 }

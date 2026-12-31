@@ -57,6 +57,7 @@ import {
   importFiles,
   disposeDetailViz,
   setVizMinimized,
+  toggleLyricTrans,
 } from "./player";
 import { TerminalAudio } from "./audio";
 import { audioSettingsMarkup } from "./audio-settings";
@@ -927,6 +928,8 @@ document.addEventListener("click", (e) => {
      （重绘会重放解密动画、也会重建频谱实例）。 */
   if (action === "view-viz") setDetailView("viz");
   if (action === "view-lyric") setDetailView("lyric");
+  /* 歌词译文开关：只改状态与 DOM 类名，列表/单行字幕在 player 内部重算 */
+  if (action === "toggle-lyric-trans") toggleLyricTrans();
   /* 把还没固化的 B 站曲目补齐到播放器内部（源缓存删掉也能播的保障） */
   if (action === "solidify-all") void solidifyAllMissing();
   if (action === "edit-track") startEditing();
