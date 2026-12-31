@@ -1,6 +1,6 @@
 {
   "name": "music-player",
-  "version": "2.7.9",
+  "version": "3.0.0",
   "description": "Windows 本地桌面音乐播放器 · 莱茵生命风格 3D 磁带终端、B 站缓存导入与 NCM 解密",
   "main": "main.js",
   "license": "MIT",
