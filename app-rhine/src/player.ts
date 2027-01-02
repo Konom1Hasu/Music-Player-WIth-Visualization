@@ -212,13 +212,19 @@ export function setCrossfadeSeconds(sec: number): number {
   }
   return xfadeSecPref;
 }
-/* 过渡曲线：淡出用带对数感的缓降 cos^1.45（半程约 0.60，既不赖在 0.71 拖沓，
-   也不至于直坠生硬），淡入用 sin^0.92 顺滑跟上；两条曲线在两端都收得平滑。 */
+/* 过渡曲线：错峰柔和 S 曲线（前退后进），两首歌别在中点双双 60%+ 撞成一团。
+   淡出：前 68% 时段内按余弦降到 0 并停净（半程 t=0.5 只剩约 0.16，t>=0.68 归零）；
+   淡入：前 28% 先静候，从 28% 到 100% 按余弦升起（t=0.5 约 0.21，旧歌退净的 t=0.68 已约 0.59，t=1 到 1）。
+   两条曲线在各自起止处的导数都为 0，接得平滑不突兀。 */
+const FADE_OUT_END_T = 0.68;
+const FADE_IN_START_T = 0.28;
 function fadeOutCurve(t: number): number {
-  return Math.pow(Math.cos((t * Math.PI) / 2), 1.45);
+  const u = Math.min(1, Math.max(0, t / FADE_OUT_END_T));
+  return 0.5 * (1 + Math.cos(Math.PI * u));
 }
 function fadeInCurve(t: number): number {
-  return Math.pow(Math.sin((t * Math.PI) / 2), 0.92);
+  const u = Math.min(1, Math.max(0, (t - FADE_IN_START_T) / (1 - FADE_IN_START_T)));
+  return 0.5 * (1 - Math.cos(Math.PI * u));
 }
 type FadeState = { idx: number; start: number; dur: number; level: number };
 let fadeOut: FadeState | null = null;
@@ -369,11 +375,14 @@ function fadeStep() {
   /* 等新通道开播期间旧通道原地保持不动：淡出必须和淡入同步起跑 */
   if (fadeOut && !pendingFadeIn) {
     const t = Math.min(1, Math.max(0, (now - fadeOut.start) / fadeOut.dur));
-    setChannelEnvelope(fadeOut.idx, fadeOut.level * fadeOutCurve(t));
-    if (t >= 1) {
+    if (t >= FADE_OUT_END_T) {
+      /* 旧歌在 68% 处已归零：提前停净释放通道，剩下的时段留给新歌独自升满
+         （fadeIn 还在跑时 timer 会继续排下一拍，envelopeOf 对旧通道此时返回 0） */
       const idx = fadeOut.idx;
       fadeOut = null;
       hardStopChannel(idx);
+    } else {
+      setChannelEnvelope(fadeOut.idx, fadeOut.level * fadeOutCurve(t));
     }
   }
   if (fadeIn) {
