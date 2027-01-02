@@ -1911,33 +1911,20 @@ body.theme-dark .settings-list .crossfade-row output { color: #d9ad7d; }
   position: absolute;
   inset: 0;
 }
-.archive-atmosphere::before {
-  opacity: calc(1 - var(--detail-shade, 0));
-  background:
+/* 氛围底图收进变量：非 16:9 视口要在它们上面再叠一层边缘羽化（见文件末尾的
+   「空带羽化」），引用变量就不必把同一串渐变抄两份。 */
+:root {
+  --atm-day-before:
     linear-gradient(180deg, rgba(234, 231, 226, 0.35), transparent 38%),
     radial-gradient(ellipse at 42% 47%, transparent 32%, rgba(232, 229, 225, 0.19) 85%);
-}
-.archive-atmosphere::after {
-  opacity: var(--detail-shade, 0);
-  background: linear-gradient(
+  --atm-day-after: linear-gradient(
     90deg,
     transparent 40%,
     rgba(232, 229, 225, 0.2) 59%,
     rgba(232, 229, 225, 0.92) 68%,
     #e8e5e1 100%
   );
-}
-/* 夜间「月影」双层暗角单独放在 .archive-atmosphere-night 这一层上（深色主题下直接显形，
-   不做主题切换过渡）：四周压暗、把视线聚到中间那排磁带（rgba(5,13,25,…) 冷墨蓝）；
-   右侧横向暗角从 22% 开始缓慢加深，把中间偏右的 TRACK NUMBER / NOW SELECTED /
-   元数据文字也罩进暗部，避免压在亮磁带上被吃掉。
-   所有渐变都用多段中间停靠点平滑收尾（尤其是横向那条 65%→100% 之间不再硬跳）。 */
-.archive-atmosphere-night::before,
-.archive-atmosphere-night::after {
-  opacity: 0;
-}
-.archive-atmosphere-night::before {
-  background:
+  --atm-night-before:
     radial-gradient(
       ellipse at 42% 47%,
       rgba(5, 13, 25, 0) 22%,
@@ -1958,9 +1945,7 @@ body.theme-dark .settings-list .crossfade-row output { color: #d9ad7d; }
       rgba(5, 13, 25, 0.28) 84%,
       rgba(5, 13, 25, 0.55) 100%
     );
-}
-.archive-atmosphere-night::after {
-  background: linear-gradient(
+  --atm-night-after: linear-gradient(
     90deg,
     rgba(5, 13, 25, 0) 18%,
     rgba(5, 13, 25, 0.08) 28%,
@@ -1973,6 +1958,29 @@ body.theme-dark .settings-list .crossfade-row output { color: #d9ad7d; }
     #08121f 96%,
     #08121f 100%
   );
+}
+.archive-atmosphere::before {
+  opacity: calc(1 - var(--detail-shade, 0));
+  background: var(--atm-day-before);
+}
+.archive-atmosphere::after {
+  opacity: var(--detail-shade, 0);
+  background: var(--atm-day-after);
+}
+/* 夜间「月影」双层暗角单独放在 .archive-atmosphere-night 这一层上（深色主题下直接显形，
+   不做主题切换过渡）：四周压暗、把视线聚到中间那排磁带（rgba(5,13,25,…) 冷墨蓝）；
+   右侧横向暗角从 22% 开始缓慢加深，把中间偏右的 TRACK NUMBER / NOW SELECTED /
+   元数据文字也罩进暗部，避免压在亮磁带上被吃掉。
+   所有渐变都用多段中间停靠点平滑收尾（尤其是横向那条 65%→100% 之间不再硬跳）。 */
+.archive-atmosphere-night::before,
+.archive-atmosphere-night::after {
+  opacity: 0;
+}
+.archive-atmosphere-night::before {
+  background: var(--atm-night-before);
+}
+.archive-atmosphere-night::after {
+  background: var(--atm-night-after);
 }
 body.theme-dark .archive-atmosphere-night::before {
   opacity: calc(1 - var(--detail-shade, 0));
@@ -3904,4 +3912,163 @@ body.rhine-night .modal-backdrop[data-viz-preview] {
 }
 .modal-backdrop[data-viz-preview] .terminal-modal.settings-modal {
   translate: calc(50% - 960px) 0;
+}
+
+/* ============================================================
+   非 16:9 视口的「空带」羽化（2027-01-02，YG：「上下黑边其实可以
+   顺着边界的颜色做拓展从而消除的」）
+   #stage 固定 1920×1080（16:9）居中缩放，16:10 这类偏高窗口在上下各留
+   一条空带（超宽窗口则是左右），空带露出的是 #viewport 的底色，而 #stage
+   上沿是 3D 聚光灯照亮的灰蓝 #28374b——两条颜色在舞台边缘直接相接，就成了
+   一道水平硬切线。做法分两层：
+   1) 深色下让 #viewport 在空带里只露出两端的纯色：偏高窗口上下分别是
+      #08121f / #060e1a，超宽窗口左右分别是 #08121f / #060e1a（色带中段
+      的切换藏在 #stage 背后，永远看不见）。浅色下 #viewport 本来就是
+      #e8e5e1，不用动。
+   2) 在氛围层（.archive-atmosphere / .archive-atmosphere-night 的已可见
+      伪元素）最上面叠两层 smoothstep 羽化渐变，边缘颜色与 #viewport 空带
+      完全同色，向内 9%（上下）/ 7%（左右）平滑淡出，把 3D 画面融进空带。
+      羽化在 #stage 的子层里、排在所有 UI 之前，不会盖住文字和按钮；
+      只在 archive / detail 模式生效，开屏 #boot 保持原样。
+   ============================================================ */
+:root {
+  --stage-feather-tall:
+    linear-gradient(
+      180deg,
+      #e8e5e1 0%,
+      rgba(232, 229, 225, 0.93) 1.5%,
+      rgba(232, 229, 225, 0.74) 3%,
+      rgba(232, 229, 225, 0.5) 4.5%,
+      rgba(232, 229, 225, 0.26) 6%,
+      rgba(232, 229, 225, 0.07) 7.5%,
+      rgba(232, 229, 225, 0) 9%
+    ),
+    linear-gradient(
+      0deg,
+      #e8e5e1 0%,
+      rgba(232, 229, 225, 0.93) 1.5%,
+      rgba(232, 229, 225, 0.74) 3%,
+      rgba(232, 229, 225, 0.5) 4.5%,
+      rgba(232, 229, 225, 0.26) 6%,
+      rgba(232, 229, 225, 0.07) 7.5%,
+      rgba(232, 229, 225, 0) 9%
+    );
+  --stage-feather-wide:
+    linear-gradient(
+      90deg,
+      #e8e5e1 0%,
+      rgba(232, 229, 225, 0.93) 1.17%,
+      rgba(232, 229, 225, 0.74) 2.33%,
+      rgba(232, 229, 225, 0.5) 3.5%,
+      rgba(232, 229, 225, 0.26) 4.67%,
+      rgba(232, 229, 225, 0.07) 5.83%,
+      rgba(232, 229, 225, 0) 7%
+    ),
+    linear-gradient(
+      270deg,
+      #e8e5e1 0%,
+      rgba(232, 229, 225, 0.93) 1.17%,
+      rgba(232, 229, 225, 0.74) 2.33%,
+      rgba(232, 229, 225, 0.5) 3.5%,
+      rgba(232, 229, 225, 0.26) 4.67%,
+      rgba(232, 229, 225, 0.07) 5.83%,
+      rgba(232, 229, 225, 0) 7%
+    );
+}
+/* 深色羽化：边缘色与上面的 #viewport 空带色逐字节一致（顶部 #08121f /
+   底部 #060e1a / 左侧 #08121f / 右侧 #060e1a）；中段略提一点冷蓝，
+   顺着顶部聚光灯的灰蓝氛围过渡，不出现灰白脏边。 */
+body.theme-dark {
+  --stage-feather-tall:
+    linear-gradient(
+      180deg,
+      #08121f 0%,
+      rgba(12, 25, 42, 0.93) 1.5%,
+      rgba(18, 33, 54, 0.74) 3%,
+      rgba(22, 40, 64, 0.5) 4.5%,
+      rgba(20, 36, 58, 0.26) 6%,
+      rgba(14, 26, 44, 0.07) 7.5%,
+      rgba(8, 18, 31, 0) 9%
+    ),
+    linear-gradient(
+      0deg,
+      #060e1a 0%,
+      rgba(7, 16, 29, 0.93) 1.5%,
+      rgba(8, 18, 32, 0.74) 3%,
+      rgba(10, 22, 38, 0.5) 4.5%,
+      rgba(9, 20, 35, 0.26) 6%,
+      rgba(7, 16, 29, 0.07) 7.5%,
+      rgba(6, 14, 26, 0) 9%
+    );
+  --stage-feather-wide:
+    linear-gradient(
+      90deg,
+      #08121f 0%,
+      rgba(11, 24, 41, 0.93) 1.17%,
+      rgba(16, 30, 50, 0.74) 2.33%,
+      rgba(20, 36, 58, 0.5) 3.5%,
+      rgba(14, 27, 45, 0.26) 4.67%,
+      rgba(10, 22, 38, 0.07) 5.83%,
+      rgba(8, 18, 31, 0) 7%
+    ),
+    linear-gradient(
+      270deg,
+      #060e1a 0%,
+      rgba(6, 14, 26, 0.93) 1.17%,
+      rgba(7, 16, 29, 0.74) 2.33%,
+      rgba(8, 18, 31, 0.5) 3.5%,
+      rgba(8, 18, 31, 0.26) 4.67%,
+      rgba(6, 14, 26, 0.07) 5.83%,
+      rgba(6, 14, 26, 0) 7%
+    );
+}
+/* ---- 偏高窗口（16:10、4:3 等）：上下羽化 ---- */
+@media (max-aspect-ratio: 177/100) {
+  body.theme-dark:has(#stage[data-mode="archive"]) #viewport,
+  body.theme-dark:has(#stage[data-mode="detail"]) #viewport {
+    background: linear-gradient(
+      180deg,
+      #08121f 0%,
+      #08121f 50%,
+      #060e1a 50%,
+      #060e1a 100%
+    );
+  }
+  :is([data-mode="archive"], [data-mode="detail"]) .archive-atmosphere::before {
+    background: var(--stage-feather-tall), var(--atm-day-before);
+  }
+  :is([data-mode="archive"], [data-mode="detail"]) .archive-atmosphere::after {
+    background: var(--stage-feather-tall), var(--atm-day-after);
+  }
+  :is([data-mode="archive"], [data-mode="detail"]) .archive-atmosphere-night::before {
+    background: var(--stage-feather-tall), var(--atm-night-before);
+  }
+  :is([data-mode="archive"], [data-mode="detail"]) .archive-atmosphere-night::after {
+    background: var(--stage-feather-tall), var(--atm-night-after);
+  }
+}
+/* ---- 超宽窗口（21:9 等）：左右羽化 ---- */
+@media (min-aspect-ratio: 179/100) {
+  body.theme-dark:has(#stage[data-mode="archive"]) #viewport,
+  body.theme-dark:has(#stage[data-mode="detail"]) #viewport {
+    background: linear-gradient(
+      90deg,
+      #08121f 0%,
+      #08121f 50%,
+      #060e1a 50%,
+      #060e1a 100%
+    );
+  }
+  :is([data-mode="archive"], [data-mode="detail"]) .archive-atmosphere::before {
+    background: var(--stage-feather-wide), var(--atm-day-before);
+  }
+  :is([data-mode="archive"], [data-mode="detail"]) .archive-atmosphere::after {
+    background: var(--stage-feather-wide), var(--atm-day-after);
+  }
+  :is([data-mode="archive"], [data-mode="detail"]) .archive-atmosphere-night::before {
+    background: var(--stage-feather-wide), var(--atm-night-before);
+  }
+  :is([data-mode="archive"], [data-mode="detail"]) .archive-atmosphere-night::after {
+    background: var(--stage-feather-wide), var(--atm-night-after);
+  }
 }

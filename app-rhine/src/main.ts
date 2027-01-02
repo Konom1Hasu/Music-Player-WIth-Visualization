@@ -286,12 +286,36 @@ const SAFE_CROP = 40;
 const MAX_OVERSCAN = 1.2;
 function fit() {
   const contain = Math.min(innerWidth / 1920, innerHeight / 1080);
-  const scale = Math.min(innerHeight / 1080, innerWidth / (1920 - SAFE_CROP * 2), contain * MAX_OVERSCAN);
+  let scale = Math.min(innerHeight / 1080, innerWidth / (1920 - SAFE_CROP * 2), contain * MAX_OVERSCAN);
+  /* ★ 2027-01-02：非 16:9 窗口会在 #stage 上下（偏高）或左右（超宽）留一条空带，
+     style.css 里的「空带羽化」已经把硬切线抹平；但 #stage 经过 scale 变换后，
+     朝向空带的那条边如果落在半个设备像素上，浏览器给图层边缘做抗锯齿时会在接缝
+     处留下 1 物理像素的亮线（实测 1600×1000、DPR 1.5 时上下各一条）。这里把整段
+     尺寸和位置吸附到设备像素整数边界：先把该方向的显示尺寸取整到设备像素（高度
+     方向误差 < 0.5 物理像素，宽度方向 ≤ 0.9 物理像素），再用 dx/dy 把起点也对到
+     整数像素；起点和长度都是整数，所以空带两侧的两条边都会落在整数像素上。
+     1920×1080 内部逻辑坐标不变，整体缩放与居中最多挪动不到 1 个设备像素。 */
+  const dpr = window.devicePixelRatio || 1;
+  let dx = 0;
+  let dy = 0;
+  if (innerWidth * 1080 < innerHeight * 1920) {
+    // 偏高窗口：上下有空带 → 纵向对齐
+    const hPx = Math.max(1, Math.round(1080 * scale * dpr));
+    scale = hPx / (1080 * dpr);
+    const top = (innerHeight - 1080 * scale) / 2;
+    dy = (Math.round(top * dpr) - top * dpr) / dpr;
+  } else if (innerWidth * 1080 > innerHeight * 1920) {
+    // 超宽窗口：左右有空带 → 横向对齐
+    const wPx = Math.max(1, Math.round(1920 * scale * dpr));
+    scale = wPx / (1920 * dpr);
+    const left = (innerWidth - 1920 * scale) / 2;
+    dx = (Math.round(left * dpr) - left * dpr) / dpr;
+  }
   /* 实际裁掉多少（换算成 1920 基准像素），交给 CSS：
      贴右边缘的面板（.archive-callout 从 970 一直到 1920）会按这个值补一条右内边距，
      免得它右侧的文字被裁掉。16:9 的窗口上这个值是 0，参考版式一点不动。 */
   const crop = Math.max(0, Math.round((1920 * scale - innerWidth) / 2 / scale));
-  $("#stage").style.transform = `translate(-50%, -50%) scale(${scale})`;
+  $("#stage").style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px)) scale(${scale})`;
   $("#stage").style.setProperty("--edge-crop", crop + "px");
   $("#viewport").style.setProperty("--scale", String(scale));
   scene?.resize();
