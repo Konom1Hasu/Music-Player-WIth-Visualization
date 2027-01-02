@@ -1,6 +1,6 @@
 # RhineMeow播放器
 
-**当前版本：v3.0.0**
+**当前版本：v3.1.0**
 
 面向 Windows 的本地桌面音乐播放器，基于 **Electron** 与 **Three.js / Vite** 构建。主界面以 [RhineLabUI](https://github.com/LBEILC/RhineLabUI)（MIT，原作者 B 站 [@路北路陈](https://space.bilibili.com/3546646728820438)）的莱茵生命风格 3D 档案终端为底座，把本地曲库管理、逐行歌词、96 段对数频谱可视化、B 站缓存音频导入与 `.ncm` 解密整合进同一套终端界面里。
 
