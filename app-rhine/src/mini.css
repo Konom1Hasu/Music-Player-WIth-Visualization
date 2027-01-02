@@ -1,0 +1,356 @@
+/* 桌面迷你小窗（mini.html）—— 半透明置顶歌词 / 频谱悬浮窗
+   窗口本身 transparent + frame:false：页面底必须全透明，圆角卡片由 .mini-root 自己画。
+   解锁态：磨砂玻璃卡片（深色月影 / 浅色纸面两套） + 可拖拽（-webkit-app-region: drag）
+   锁定态：底色降到极低透明度的薄纱、隐藏所有按钮，靠多层 text-shadow 在深浅画面上都清晰 */
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent !important;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: "MiSans", "Microsoft YaHei UI", "Segoe UI", "PingFang SC", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.mini-root {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 14px 9px;
+  border-radius: 16px;
+  background: rgba(243, 241, 235, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  color: #232722;
+  overflow: hidden;
+  -webkit-app-region: drag;
+  box-shadow: 0 8px 26px rgba(28, 26, 20, 0.16);
+  backdrop-filter: blur(16px) saturate(1.15);
+  transition:
+    background-color 0.35s ease,
+    border-color 0.35s ease,
+    box-shadow 0.35s ease,
+    padding 0.3s ease,
+    color 0.35s ease;
+}
+
+.mini-root[data-theme="dark"] {
+  background: rgba(10, 20, 34, 0.54);
+  border-color: rgba(208, 226, 243, 0.18);
+  color: #e9eef2;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.36);
+}
+
+/* ---------- 锁定时：薄纱 + 隐藏操作区 + 不接收指针（物理穿透由主进程 setIgnoreMouseEvents 负责） ---------- */
+.mini-root[data-lock="1"] {
+  background: rgba(243, 241, 235, 0.14);
+  border-color: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  padding: 4px 14px 6px;
+  gap: 2px;
+  pointer-events: none;
+}
+.mini-root[data-lock="1"][data-theme="dark"] {
+  background: rgba(8, 18, 31, 0.16);
+}
+.mini-root[data-lock="1"] .mini-actions {
+  display: none;
+}
+.mini-root[data-lock="1"] .mini-head {
+  min-height: 0;
+}
+.mini-root[data-lock="1"] .mini-title {
+  font-size: 11px;
+  font-weight: 500;
+  opacity: 0.62;
+}
+.mini-root[data-lock="1"] .mini-artist {
+  font-size: 10px;
+  opacity: 0.5;
+}
+
+/* ---------- 顶部：极简歌名 + 歌手 / 操作按钮 ---------- */
+.mini-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 26px;
+  flex: none;
+}
+.mini-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  flex: 1 1 auto;
+}
+.mini-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  opacity: 0.92;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+}
+.mini-artist {
+  font-size: 11px;
+  opacity: 0.58;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+}
+.mini-title:empty,
+.mini-artist:empty {
+  display: none;
+}
+.mini-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  -webkit-app-region: no-drag;
+}
+.mini-btn {
+  width: 25px;
+  height: 25px;
+  border: 0;
+  padding: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  opacity: 0.62;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    background-color 0.18s ease,
+    opacity 0.18s ease,
+    color 0.18s ease,
+    transform 0.12s ease;
+}
+.mini-btn svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.mini-btn:hover {
+  opacity: 1;
+  background: rgba(127, 132, 124, 0.16);
+}
+.mini-btn:active {
+  transform: scale(0.92);
+}
+.mini-root[data-theme="dark"] .mini-btn:hover {
+  background: rgba(208, 226, 243, 0.12);
+}
+.mini-btn-play {
+  opacity: 0.86;
+}
+.mini-btn-close:hover {
+  color: #c8553f;
+}
+.mini-root[data-theme="dark"] .mini-btn-close:hover {
+  color: #ff9a88;
+}
+/* 播放 / 暂停 图标切换 */
+#ico-pause {
+  display: none;
+}
+.mini-root[data-playing="1"] #ico-play {
+  display: none;
+}
+.mini-root[data-playing="1"] #ico-pause {
+  display: block;
+}
+
+/* ---------- 主区域：有歌词 → 大号歌词行 + 译文；无歌词 → 迷你频谱 ---------- */
+.mini-main {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+}
+.mini-lyrics {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  min-height: 0;
+  max-height: 100%;
+}
+.mini-root[data-mode="viz"] .mini-lyrics {
+  display: none;
+}
+.mini-viz {
+  display: none;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+.mini-root[data-mode="viz"] .mini-viz {
+  display: block;
+}
+
+.mini-lyric {
+  position: relative;
+  padding-left: 12px;
+  max-width: 100%;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.28;
+  letter-spacing: 0.01em;
+  color: #1f231d;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.35);
+  transition: color 0.35s ease;
+}
+/* 月光金小竖条：当前行的一点点强调，不抢视觉 */
+.mini-lyric::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.26em;
+  bottom: 0.26em;
+  width: 3px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, rgba(217, 173, 125, 0.95), rgba(217, 173, 125, 0.25));
+  box-shadow: 0 0 8px rgba(217, 173, 125, 0.45);
+}
+.mini-lyric:empty {
+  display: none;
+}
+.mini-root[data-theme="dark"] .mini-lyric {
+  color: #e9eef2;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.45);
+}
+.mini-trans {
+  padding-left: 12px;
+  max-width: 100%;
+  font-size: 13px;
+  line-height: 1.3;
+  color: #8a6a45;
+  opacity: 0.92;
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+.mini-root[data-theme="dark"] .mini-trans {
+  color: #d9ad7d;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.5);
+}
+.mini-trans.empty {
+  display: none;
+}
+
+/* 换行时轻柔淡入 */
+.mini-lyric.swap,
+.mini-trans.swap {
+  animation: mini-line-in 0.36s ease both;
+}
+@keyframes mini-line-in {
+  0% {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ---------- 锁定态文字：柔和多层阴影，在深浅游戏画面上都能看清、又不挡视线 ---------- */
+.mini-root[data-lock="1"] .mini-lyric {
+  color: #f4f7fa;
+  font-size: 23px;
+  text-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.9),
+    0 -1px 1px rgba(0, 0, 0, 0.7),
+    1px 0 1px rgba(0, 0, 0, 0.7),
+    -1px 0 1px rgba(0, 0, 0, 0.7),
+    0 2px 10px rgba(0, 0, 0, 0.7),
+    0 0 26px rgba(3, 10, 22, 0.55);
+}
+.mini-root[data-lock="1"][data-theme="light"] .mini-lyric {
+  color: #1c211c;
+  text-shadow:
+    0 1px 2px rgba(255, 255, 255, 0.95),
+    0 -1px 1px rgba(255, 255, 255, 0.8),
+    1px 0 1px rgba(255, 255, 255, 0.8),
+    -1px 0 1px rgba(255, 255, 255, 0.8),
+    0 0 12px rgba(255, 255, 255, 0.85),
+    0 0 24px rgba(255, 255, 255, 0.55);
+}
+.mini-root[data-lock="1"] .mini-trans {
+  color: #e8c9a0;
+  text-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.85),
+    0 0 10px rgba(0, 0, 0, 0.65),
+    0 0 20px rgba(3, 10, 22, 0.5);
+}
+.mini-root[data-lock="1"][data-theme="light"] .mini-trans {
+  color: #6a4a26;
+  text-shadow:
+    0 1px 2px rgba(255, 255, 255, 0.95),
+    0 0 10px rgba(255, 255, 255, 0.85);
+}
+
+/* ---------- 锁定提示（~2s 后淡出） ---------- */
+.mini-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 5px;
+  transform: translateX(-50%) translateY(4px);
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+  white-space: nowrap;
+  color: rgba(233, 238, 242, 0.88);
+  background: rgba(8, 18, 31, 0.42);
+  border: 1px solid rgba(208, 226, 243, 0.14);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.45s ease,
+    transform 0.45s ease;
+  z-index: 3;
+}
+.mini-hint.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+  transition:
+    opacity 0.2s ease,
+    transform 0.2s ease;
+}
+.mini-root[data-theme="light"] .mini-hint {
+  color: rgba(35, 39, 34, 0.86);
+  background: rgba(255, 255, 255, 0.5);
+  border-color: rgba(255, 255, 255, 0.6);
+}

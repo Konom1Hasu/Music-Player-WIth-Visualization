@@ -48,6 +48,9 @@ import {
   solidifyAllMissing,
   audioQualityMarkup,
   fillAudioQualityInfo,
+  crossfadeMarkup,
+  setCrossfadeEnabled,
+  setCrossfadeSeconds,
   setCoverAccent,
   setBeatmapPref,
   mediaKeyStatusMarkup,
@@ -73,6 +76,7 @@ import { getOperator, setOperator } from "./operator";
 $("#stage").innerHTML = `
   <div id="three-scene" class="three-scene"></div>
   <div class="scene-atmosphere archive-atmosphere"></div>
+  <div class="scene-atmosphere archive-atmosphere-night" aria-hidden="true"></div>
   <div id="boot-background" class="boot-background"><svg viewBox="0 0 1920 1080" preserveAspectRatio="none"><g fill="none" stroke="#fff" stroke-width="3"><path d="M-210 705C-45 705 182 704 247 567C337 377 99 306 4 435S27 680 169 631C309 584 227 314 279 111S568-113 568-113"/><path d="M1560-80C1374 114 1671 168 1601 323S1371 367 1431 480S1692 666 1559 787S1329 886 1498 1130"/><circle cx="1450" cy="648" r="346"/><circle cx="1450" cy="648" r="348"/></g></svg></div>
   <header class="brand">${brandHeading}</header>
   <nav class="system-nav" aria-label="系统导航">
@@ -621,6 +625,12 @@ window.addEventListener("rhine-cover", () => {
   /* 封面变了（换歌/读封面）也走"不涂黑"这条路 */
   if (mode === "detail" && !editing) renderDetail(true);
 });
+/* 深浅主题切换（player.ts 的 toggleNight / 启动同步派发 rhine-theme）：
+   三维档案场景跟着换灯、换背景、换星空与材质（夜间「月影」深海蓝 / 日间暖米白）。 */
+window.addEventListener("rhine-theme", (event) => {
+  const dark = Boolean((event as CustomEvent<{ dark?: boolean }>).detail?.dark);
+  scene?.setTheme(dark);
+});
 /** 把当前选中曲目的封面与信息交给三维场景，印到左边那块文档模型的正面标签板上。 */
 function syncCover() {
   if (!sceneReady || !scene) return;
@@ -773,7 +783,7 @@ function updateQualitySummary() {
   summary.textContent = `实际渲染 ${canvas.width} × ${canvas.height} · ${prefs.rendering.antialias === "smaa" ? "SMAA" : "原始抗锯齿"} · 纹理 ${metrics.anisotropy ?? 1}×${metrics.limited ? " · 已达到缓冲上限" : ""}${fpsTxt}`;
 }
 function settingsMarkup() {
-  return `<h2>SYSTEM SETTINGS<small>终端偏好设置</small></h2><p class="settings-intro"><span class="operator-name">${getOperator()}</span> <span>·</span> SESSION AUTHORIZED</p><div class="settings-list"><label class="operator-field" for="operator-input"><div><strong>OPERATOR ID</strong><span>页脚显示的身份标识</span></div><input type="text" id="operator-input" maxlength="40" value="${escapeHtml(getOperator())}" autocomplete="off" spellcheck="false"/></label>${audioSettingsMarkup(prefs)}<label><div><strong>REDUCED MOTION</strong><span>减少镜头移动与过渡动效</span></div><input type="checkbox" data-pref="reduced" ${prefs.reduced ? "checked" : ""}/><i class="toggle"></i></label>${playbackSettingsMarkup()}${mediaKeyStatusMarkup()}${audioQualityMarkup()}${coverToolsMarkup()}${localAudioMarkup()}</div>${selfmusicVizMarkup()}${qualityMarkup(prefs.rendering)}<div class="settings-shortcuts"><span>KEYBOARD CONTROLS</span><p><kbd>←</kbd><kbd>→</kbd> 切列 <kbd>↑</kbd><kbd>↓</kbd> 选档 <kbd>ENTER</kbd> 读取 <kbd>/</kbd> 检索 <kbd>ESC</kbd> 返回</p></div><div class="settings-bottom"><button data-action="fullscreen">FULLSCREEN <span>↗</span></button><button data-action="restart">REINITIALIZE SYSTEM <span>↻</span></button></div><div class="modal-bottom"><span>ANALYSIS OS / 1.0 · 使用 MiSans 字体（小米） <a href="/fonts/MiSans-license.pdf" target="_blank" rel="noopener">字体许可</a></span><span>POWERED BY RHINE LAB</span></div>`;
+  return `<h2>SYSTEM SETTINGS<small>终端偏好设置</small></h2><p class="settings-intro"><span class="operator-name">${getOperator()}</span> <span>·</span> SESSION AUTHORIZED</p><div class="settings-list"><label class="operator-field" for="operator-input"><div><strong>OPERATOR ID</strong><span>页脚显示的身份标识</span></div><input type="text" id="operator-input" maxlength="40" value="${escapeHtml(getOperator())}" autocomplete="off" spellcheck="false"/></label>${audioSettingsMarkup(prefs)}<label><div><strong>REDUCED MOTION</strong><span>减少镜头移动与过渡动效</span></div><input type="checkbox" data-pref="reduced" ${prefs.reduced ? "checked" : ""}/><i class="toggle"></i></label>${playbackSettingsMarkup()}${mediaKeyStatusMarkup()}${audioQualityMarkup()}${crossfadeMarkup()}${coverToolsMarkup()}${localAudioMarkup()}</div>${selfmusicVizMarkup()}${qualityMarkup(prefs.rendering)}<div class="settings-shortcuts"><span>KEYBOARD CONTROLS</span><p><kbd>←</kbd><kbd>→</kbd> 切列 <kbd>↑</kbd><kbd>↓</kbd> 选档 <kbd>ENTER</kbd> 读取 <kbd>/</kbd> 检索 <kbd>ESC</kbd> 返回</p></div><div class="settings-bottom"><button data-action="fullscreen">FULLSCREEN <span>↗</span></button><button data-action="restart">REINITIALIZE SYSTEM <span>↻</span></button></div><div class="modal-bottom"><span>ANALYSIS OS / 1.0 · 使用 MiSans 字体（小米） <a href="/fonts/MiSans-license.pdf" target="_blank" rel="noopener">字体许可</a></span><span>POWERED BY RHINE LAB</span></div>`;
 }
 
 document.addEventListener("input", (e) => {
@@ -786,6 +796,15 @@ document.addEventListener("input", (e) => {
   if (slider.dataset.smSlider) handleSelfmusicVizInput(slider);
   /* 绘制层档位（纯复刻 / 加饰 / 加饰+光幕）：select 改值同样走 input 事件 */
   if (slider.dataset.smDecor) handleSelfmusicDecor(slider);
+  /* 切歌淡入淡出时长滑块：拖动实时落 localStorage，旁边的 output 跟着走 */
+  if (slider.id === "aq-crossfade-sec") {
+    const sec = setCrossfadeSeconds(Number(slider.value));
+    const out = document.querySelector<HTMLOutputElement>("#aq-crossfade-sec-out");
+    if (out) {
+      out.value = `${sec.toFixed(1)} s`;
+      out.textContent = `${sec.toFixed(1)} s`;
+    }
+  }
   const volume = e.target as HTMLInputElement;
   if (volume.dataset.volume === "musicVolume" || volume.dataset.volume === "soundVolume") {
     prefs[volume.dataset.volume] = Number(volume.value) / 100;
@@ -823,6 +842,12 @@ document.addEventListener("change", (e) => {
   } else if (el.id === "aq-beatmap-toggle") {
     /* 节拍预分析：同样由播放器自己收口（关掉时要立刻把已装的乐谱撤掉） */
     setBeatmapPref(el.checked);
+    audio.play("confirm");
+  } else if (el.id === "aq-crossfade-toggle") {
+    /* 切歌淡入淡出：偏好由播放器收口，关掉时顺手禁用时长滑块 */
+    setCrossfadeEnabled(el.checked);
+    const sl = document.querySelector<HTMLInputElement>("#aq-crossfade-sec");
+    if (sl) sl.disabled = !el.checked;
     audio.play("confirm");
   } else if (el.dataset.quality) {
     const key = el.dataset.quality as keyof RenderQuality;
@@ -1317,6 +1342,8 @@ async function start() {
     // 先加载音乐库（IndexedDB），让三维档案阵列一进来就显示歌曲
     await initPlayer();
     scene = new ArchiveScene($("#three-scene"));
+    /* initPlayer 读出的夜间偏好可能早于场景创建，这里按 body 类补一次同步。 */
+    scene.setTheme(document.body.classList.contains("theme-dark"));
     scene.onContextLost = () => {
       glLost = true;
       stopFrames();

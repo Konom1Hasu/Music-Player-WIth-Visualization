@@ -39,8 +39,10 @@ export function configureInternalOptics(
   mat.color.set(surface.color);
   mat.roughness = surface.roughness;
   mat.metalness = 0.015;
+  mat.ior = 1.46;
   mat.clearcoat = 0.42;
   mat.clearcoatRoughness = 0.24;
+  mat.envMapIntensity = 0.7;
   mat.opacity = surface.opacity;
   // Three's outer transmission pass samples its opaque capture and omits other
   // transmissive meshes. Composite these thin frosted layers into that capture

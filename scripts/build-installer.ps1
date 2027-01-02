@@ -5,13 +5,13 @@
 
 .DESCRIPTION
     流程：
-      1. 调用 build-portable.ps1 准备 dist\音乐播放器-win32-x64（除非 -NoBuild）
+      1. 调用 build-portable.ps1 准备 dist\RhineMeow播放器-win32-x64（除非 -NoBuild）
       2. 校验便携目录里界面产物齐全（resources\app\ui\index.html 必须引用到产物）
-      3. 用 ISCC.exe 编译 installer\music-player.iss，版本号取自 app\package.json
+      3. 用 ISCC.exe 编译 installer\rhinemeow-player.iss，版本号取自 app\package.json
       4. 打印 Setup.exe 的路径、体积与 SHA256
 
     安装包本身是"按用户"的（PrivilegesRequired=lowest）：用户双击后直接装进
-    %LOCALAPPDATA%\Programs\音乐播放器，不弹 UAC、不需要管理员。
+    %LOCALAPPDATA%\Programs\RhineMeow播放器，不弹 UAC、不需要管理员。
 
     ISCC.exe 找不到时会给出安装办法（winget / choco / 官网），不会静默跳过：
     没有编译器就谈不上"打安装包"，这里当错误处理。
@@ -23,7 +23,7 @@
     输出目录，默认 dist\安装包。
 
 .PARAMETER NoBuild
-    跳过便携版构建，直接用已有的 dist\音乐播放器-win32-x64。
+    跳过便携版构建，直接用已有的 dist\RhineMeow播放器-win32-x64。
 
 .PARAMETER Quiet
     把 ISCC 的编译输出折叠成一行（CI 里用）。
@@ -47,9 +47,9 @@ $ProgressPreference = 'SilentlyContinue'
 
 $Root        = Split-Path -Parent $PSScriptRoot
 $AppDir      = Join-Path $Root 'app'
-$PortableDir = Join-Path $Root 'dist\音乐播放器-win32-x64'
-$IsccScript  = Join-Path $Root 'installer\music-player.iss'
-$ExeName     = '音乐播放器.exe'
+$PortableDir = Join-Path $Root 'dist\RhineMeow播放器-win32-x64'
+$IsccScript  = Join-Path $Root 'installer\rhinemeow-player.iss'
+$ExeName     = 'RhineMeow播放器.exe'
 
 if (-not $OutDir) { $OutDir = Join-Path $Root 'dist\安装包' }
 $OutDir = [IO.Path]::GetFullPath($OutDir)
@@ -151,7 +151,7 @@ $isccArgs += $IsccScript
 $rc = $LASTEXITCODE
 if ($rc -ne 0) { throw "ISCC 编译失败（退出码 $rc）：上面的报错来自 Inno Setup 编译器" }
 
-$setup = Join-Path $OutDir "音乐播放器-Setup-$Version.exe"
+$setup = Join-Path $OutDir "RhineMeow播放器-Setup-$Version.exe"
 if (-not (Test-Path $setup)) {
     $any = Get-ChildItem $OutDir -Filter '*.exe' -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($any) { $setup = $any.FullName } else { throw "编译结束但 $OutDir 里没有 Setup.exe" }

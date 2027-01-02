@@ -1,4 +1,4 @@
-# 音乐播放器 · Music Player
+# RhineMeow播放器
 
 **当前版本：v3.0.0**
 
@@ -51,9 +51,9 @@
 
 ### 1. 下载安装包（推荐）
 
-前往 [Releases](https://github.com/Konom1Hasu/Music-Player-WIth-Visualization/releases) 下载 `音乐播放器-Setup-x.y.z.exe`，双击按向导安装即可：
+前往 [Releases](https://github.com/Konom1Hasu/RhineMeow-Player/releases) 下载 `RhineMeow播放器-Setup-x.y.z.exe`，双击按向导安装即可：
 
-- 按当前用户安装到 `%LOCALAPPDATA%\Programs\音乐播放器`，不需要管理员权限，不弹 UAC。
+- 按当前用户安装到 `%LOCALAPPDATA%\Programs\RhineMeow播放器`，不需要管理员权限，不弹 UAC。
 - 可选创建桌面快捷方式，自动创建开始菜单项。
 - 覆盖安装新版本或卸载程序时，用户曲库与设置数据保存在独立目录中不会被删除。
 
@@ -62,8 +62,8 @@
 前置环境：Windows 10/11 x64、PowerShell 5.1+、Node.js（用于构建 `app-rhine/` 前端）。
 
 ```powershell
-git clone https://github.com/Konom1Hasu/Music-Player-WIth-Visualization.git
-cd Music-Player-WIth-Visualization
+git clone https://github.com/Konom1Hasu/RhineMeow-Player.git
+cd RhineMeow-Player
 
 # 1. 安装前端依赖（首次构建需要）
 cd app-rhine
@@ -74,24 +74,24 @@ cd ..
 .\scripts\build-portable.ps1
 
 # 3. 直接运行便携版
-.\dist\音乐播放器-win32-x64\音乐播放器.exe
+.\dist\RhineMeow播放器-win32-x64\RhineMeow播放器.exe
 ```
 
-也可以直接双击根目录的 `安装.bat`（等价于 `.\scripts\install.ps1 -Launch`），自动完成构建、安装到 `%LOCALAPPDATA%\Programs\音乐播放器`、创建快捷方式并启动程序。
+也可以直接双击根目录的 `安装.bat`（等价于 `.\scripts\install.ps1 -Launch`），自动完成构建、安装到 `%LOCALAPPDATA%\Programs\RhineMeow播放器`、创建快捷方式并启动程序。
 
 常用安装参数：
 
 ```powershell
 .\scripts\install.ps1                                          # 仅安装，不启动
 .\scripts\install.ps1 -Launch                                  # 安装并启动
-.\scripts\install.ps1 -InstallDir 'D:\Apps\音乐播放器' -Launch  # 安装到自定义目录
+.\scripts\install.ps1 -InstallDir 'D:\Apps\RhineMeow播放器' -Launch  # 安装到自定义目录
 ```
 
 打包单文件安装程序（需安装 [Inno Setup 6](https://jrsoftware.org/isinfo.php)）：
 
 ```powershell
 .\scripts\build-installer.ps1
-# 输出：dist\安装包\音乐播放器-Setup-<版本>.exe
+# 输出：dist\安装包\RhineMeow播放器-Setup-<版本>.exe
 ```
 
 自定义 Electron 版本或镜像源：
@@ -149,7 +149,7 @@ cd ..
 ## 项目结构
 
 ```text
-音乐播放器/
+RhineMeow播放器/
 ├── app/                        # Electron 主进程与运行时入口（打包进 resources/app）
 │   ├── main.js                 # 主进程：窗口管理、内嵌 UI 服务、IPC、热键、NCM/B 站音频处理
 │   ├── preload.js              # contextBridge 白名单桥接，向渲染进程暴露 window.desktop
@@ -167,7 +167,7 @@ cd ..
 │   ├── tsconfig.json
 │   └── LICENSE                 # 上游 RhineLabUI MIT 许可
 ├── installer/
-│   └── music-player.iss        # Inno Setup 6 安装包脚本
+│   └── rhinemeow-player.iss    # Inno Setup 6 安装包脚本
 ├── scripts/
 │   ├── build-portable.ps1      # 前端构建、Electron 运行时准备与便携版同步
 │   ├── build-installer.ps1     # 校验便携版并调用 Inno Setup 生成单文件安装包
@@ -198,7 +198,7 @@ cd ..
 
 ## 常见问题
 
-**Q：为什么仓库里没有 `音乐播放器.exe`？**  
+**Q：为什么仓库里没有 `RhineMeow播放器.exe`？**  
 Electron 运行时解压后约 222 MB（单文件超出 GitHub 100 MB 限制），仓库只保留源码与脚本。首次运行 `.\scripts\build-portable.ps1` 会自动准备运行时，之后离线复用。
 
 **Q：耳机媒体键或键盘媒体键没有反应？**  
@@ -221,7 +221,12 @@ Windows 的全局媒体键是独占资源，可能被游戏或其它音乐软件
 ### 上游界面与 3D 美术资产
 
 - **[RhineLabUI](https://github.com/LBEILC/RhineLabUI)**（MIT）— 作者 **LBEILC**（B 站 [@路北路陈](https://space.bilibili.com/3546646728820438)）。`app-rhine/` 内的终端界面骨架、动效时间轴、3D 档案阵列与磁带模型（`app-rhine/public/**/*.glb`）及循环背景音效均源自该项目，本项目在遵循 MIT 条款的前提下将本地音乐播放器反向整合其中。
+- **[Rhine-Music-Demo](https://github.com/RonaldDeng/Rhine-Music-Demo)**（MIT，著作权人 **LBEILC** 与 **RonaldDeng**）— 本项目的深色「月影（Moonlight Shadow）」深蓝配色方案、三维夜间灯光与盒体材质参数思路参考了该项目的 `night` 主题实现。遵循其 `NOTICE` 声明：该项目内非代码类的《明日方舟》/莱茵生命相关音画资产不在 MIT 授权范围内。
 - `app-rhine/public/audio/typing-preview.wav` 及其对应短音采样源自《明日方舟》特别映像 [莱茵生命：访问]，权利归原作者所有，不包含在上述 MIT 授权范围内（详见 [app-rhine/public/audio/README.md](app-rhine/public/audio/README.md)）。
+
+### 图标
+
+- 应用图标（像素暖色猫娘）由 GPT 生成并提供。
 
 ### 字体与第三方依赖
 

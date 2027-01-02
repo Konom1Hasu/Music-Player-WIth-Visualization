@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RhineMeow播放器 · 桌面小窗</title>
+    <link rel="stylesheet" href="/src/mini.css" />
+  </head>
+  <body class="mini-body">
+    <div id="mini-root" class="mini-root" data-mode="lyrics" data-lock="1" data-theme="light" data-playing="0">
+      <header class="mini-head">
+        <div class="mini-meta">
+          <span class="mini-title" id="mini-title"></span>
+          <span class="mini-artist" id="mini-artist"></span>
+        </div>
+        <div class="mini-actions">
+          <button class="mini-btn" id="mini-prev" type="button" title="上一首" aria-label="上一首">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7.4 5.2v13.6" /><path d="M18.6 6.1v11.8L9.8 12z" /></svg>
+          </button>
+          <button class="mini-btn mini-btn-play" id="mini-play" type="button" title="播放 / 暂停" aria-label="播放 / 暂停">
+            <svg id="ico-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6L19 12z" /></svg>
+            <svg id="ico-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M8.6 5.4v13.2" /><path d="M15.4 5.4v13.2" /></svg>
+          </button>
+          <button class="mini-btn" id="mini-next" type="button" title="下一首" aria-label="下一首">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16.6 5.2v13.6" /><path d="M5.4 6.1v11.8L14.2 12z" /></svg>
+          </button>
+          <button class="mini-btn" id="mini-lock" type="button" title="锁定防误触（Ctrl+Alt+L 解锁）" aria-label="锁定防误触">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5.4" y="10.6" width="13.2" height="9" rx="2.2" /><path d="M8.4 10.6V8.2a3.6 3.6 0 0 1 7.2 0v2.4" /></svg>
+          </button>
+          <button class="mini-btn mini-btn-close" id="mini-close" type="button" title="关闭小窗" aria-label="关闭小窗">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 6.4l11.2 11.2" /><path d="M17.6 6.4L6.4 17.6" /></svg>
+          </button>
+        </div>
+      </header>
+      <main class="mini-main">
+        <div class="mini-lyrics" id="mini-lyrics">
+          <div class="mini-lyric" id="mini-lyric"></div>
+          <div class="mini-trans empty" id="mini-trans"></div>
+        </div>
+        <canvas class="mini-viz" id="mini-viz" aria-hidden="true"></canvas>
+      </main>
+      <div class="mini-hint" id="mini-hint" role="status"></div>
+    </div>
+    <script type="module" src="/src/mini.ts"></script>
+  </body>
+</html>

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, powerSaveBlocker, globalShortcut, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, powerSaveBlocker, globalShortcut, dialog, shell, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -6,6 +6,27 @@ const crypto = require('crypto');
 const http = require('http');
 const https = require('https');
 const { spawn } = require('child_process');
+
+/* ================= 用户数据目录固定（改名 RhineMeow播放器） =================
+   app/package.json 的 name 已由 music-player 改为 rhinemeow-player；Electron 默认会把
+   userData 切到 %APPDATA%\rhinemeow-player，那样 YG 原有的曲库、B 站本地副本与全部
+   rhine-* 设置都会"凭空消失"。所以在任何 app.getPath('userData') 之前就把 userData
+   显式钉回旧目录 %APPDATA%\music-player：新旧版本读写的是同一份数据。
+   目录不存在（全新机器）时先建出来，再 setPath（Electron 要求该目录已存在）。 */
+(function pinUserDataDir() {
+  try {
+    /* 显式传了 --user-data-dir（如 --recover-library 读另一个 profile）时不覆盖它 */
+    const explicitUserData = process.argv.some(function (a) {
+      return a === '--user-data-dir' || a.indexOf('--user-data-dir=') === 0;
+    });
+    if (explicitUserData) return;
+    const legacyUserData = path.join(app.getPath('appData'), 'music-player');
+    try { fs.mkdirSync(legacyUserData, { recursive: true }); } catch (e) { /* 已存在或无权限创建 */ }
+    app.setPath('userData', legacyUserData);
+  } catch (e) {
+    try { console.error('[userData] 固定旧数据目录失败，退回默认目录：' + String((e && e.message) || e)); } catch (err) { /* ignore */ }
+  }
+})();
 
 /* ================= 内嵌封面 =================
    cover.js 负责按格式精确定位封面：ID3v2(APIC/PIC，MP3 主力) · FLAC(PICTURE) · MP4/M4A(covr) ·
@@ -373,6 +394,33 @@ const SOFTWARE_RENDER = process.argv.includes('--software-render');
 if (SOFTWARE_RENDER) app.disableHardwareAcceleration();
 
 let mainWin = null;
+/* 顶栏配色：Windows 11 隐藏原生标题栏后仍保留最小化/最大化/关闭三键（titleBarOverlay）。
+   颜色只由主进程这张固定表决定，渲染端只能告知明暗，不能传任意颜色/尺寸。
+   三键区底色全透明 (#00000000)，页面内容真正顶到窗口上沿，只切换三键符号颜色；
+   窗口本身的防闪底色另见 TITLEBAR_WINDOW_BG，不跟着 overlay 一起透明。 */
+/* height 32 必须与 app-rhine/src/style.css 的 #window-drag-strip 高度保持一致（两处注释互相指认） */
+const TITLEBAR_THEME = {
+  light: { color: '#00000000', symbolColor: '#232722', height: 32 },
+  dark: { color: '#00000000', symbolColor: '#e9eef2', height: 32 }
+};
+/* 窗口首帧渲染前的底色（与页面底色一致，避免开深色主题时闪一下浅色底）：
+   它和 overlay 的透明底色是两回事，不能跟着一起设成透明。 */
+const TITLEBAR_WINDOW_BG = { light: '#e8e5e1', dark: '#08121f' };
+let titlebarDark = false;
+function applyTitlebarTheme(win, dark) {
+  if (!win || (typeof win.isDestroyed === 'function' && win.isDestroyed())) return;
+  if (typeof win.setTitleBarOverlay !== 'function') return;
+  const theme = dark ? TITLEBAR_THEME.dark : TITLEBAR_THEME.light;
+  try {
+    win.setTitleBarOverlay(theme);
+    // 页面首帧渲染前的窗口底色也一起换，避免开深色主题时闪一下浅色底
+    if (typeof win.setBackgroundColor === 'function') {
+      win.setBackgroundColor(dark ? TITLEBAR_WINDOW_BG.dark : TITLEBAR_WINDOW_BG.light);
+    }
+  } catch (e) {
+    logMainError('标题栏主题', e);
+  }
+}
 
 /* ================= 内嵌 UI 静态服务 =================
    app-rhine（Vite 构建的 RhineLabUI 三维终端）用了 ES module + 绝对路径 /assets/...，
@@ -559,9 +607,14 @@ async function createMainWindow() {
     height: 920,
     minWidth: 900,
     minHeight: 640,
-    title: 'RHINE LAB · ANALYSIS OS',
+    title: 'RhineMeow播放器',
+    icon: path.join(__dirname, 'icon.png'),
     backgroundColor: '#e8e5e1',
     autoHideMenuBar: true,
+    /* 融顶：去掉 Windows 顶部那条系统标题栏，页面内容直接顶到窗口上沿；
+       右上角三键由 titleBarOverlay 画在页面之上（高度 32）。 */
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { ...TITLEBAR_THEME.light },
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
@@ -570,6 +623,7 @@ async function createMainWindow() {
       backgroundThrottling: false
     }
   });
+  applyTitlebarTheme(mainWin, titlebarDark);
   /* 主界面 = RhineLabUI 三维档案终端（Vite 构建，走 localhost 静态服务）。 */
   try {
     const url = await startUiServer();
@@ -604,19 +658,35 @@ async function createMainWindow() {
   mainWin.on('show', pushWinState);
   // 切回窗口时补注册：游戏退出/切桌面后往往立刻就能拿回媒体键（幂等，不会误报）
   mainWin.on('focus', () => { try { registerMediaHotkeys(); } catch (e) { /* ignore */ } });
-  mainWin.on('closed', () => { mainWin = null; });
+  mainWin.on('closed', () => {
+    mainWin = null;
+    /* 主窗口是唯一的状态源：主窗关掉后小窗留着只会变成一个没有数据的空壳，一并收掉 */
+    closeMiniWindow();
+  });
   return true;
 }
 
-/* 单实例锁：避免重复启动导致双实例同时播放/渲染 → 卡顿 */
+/* 单实例锁：避免重复启动导致双实例同时播放/渲染 → 卡顿。
+   第二次启动（最常见的动作：用户又点了一次桌面快捷方式）必须让已有主窗"看得见地被顶到前面"：
+   最小化→restore、隐藏→show、任务栏图标丢了→补回来；只调 focus() 在窗口正被别的程序压在
+   后面时，Windows 的前台锁常常只让它任务栏闪一下，用户看到的就是"点快捷方式没反应"。
+   所以再借一次短暂的置顶切换（true→false）把窗口真正抬到最前。 */
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWin && !mainWin.isDestroyed()) {
+    if (!mainWin || mainWin.isDestroyed()) return;
+    try {
       if (mainWin.isMinimized()) mainWin.restore();
+      if (!mainWin.isVisible()) mainWin.show();
+      try { mainWin.setSkipTaskbar(false); } catch (e) { /* ignore */ }
+      // Windows 前台锁：短暂置顶把窗口抬到 z 序最前，再恢复普通层级并聚焦
+      mainWin.setAlwaysOnTop(true);
+      mainWin.setAlwaysOnTop(false);
       mainWin.focus();
+    } catch (e) {
+      logMainError('second-instance', e);
     }
   });
 
@@ -678,7 +748,7 @@ if (!gotLock) {
               '写入新版曲库：新增 ' + stats.added + ' 首，跳过重复 ' + stats.skipped + ' 首',
               '交接区已清理。',
               '',
-              '重新打开音乐播放器即可看到这些曲目。',
+              '重新打开 RhineMeow播放器即可看到这些曲目。',
             ].join('\n')
             : [
               '旧源：' + (stats.origins.length ? stats.origins.join('、') : '（没有找到可恢复的旧源）'),
@@ -704,6 +774,10 @@ if (!gotLock) {
     if (!ok) return;
     registerMediaHotkeys(); // 全局媒体快捷键（独占全屏游戏里也能用）
     setTimeout(notifyHotkeyState, 1500);   // 媒体键注册失败就提示备用键（不再静默失效）
+    try {
+      screen.on('display-removed', ensureMiniVisible);
+      screen.on('display-metrics-changed', ensureMiniVisible);
+    } catch (e) { /* ignore */ }
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createMainWindow(); });
   });
   app.on('window-all-closed', () => { app.quit(); });
@@ -811,6 +885,309 @@ function notifyHotkeyState() {
   hotkeyNoticeSent = true;
   try { mainWin.webContents.send('hotkey-status', JSON.parse(JSON.stringify(hotkeyState))); } catch (e) { /* ignore */ }
 }
+
+/* ================= 桌面迷你小窗（半透明置顶歌词 / 频谱悬浮窗） =================
+   参考网易云桌面歌词，但更精致、不抢视觉焦点：
+     · 独立 BrowserWindow：transparent + frame:false + alwaysOnTop('screen-saver') + skipTaskbar +
+       focusable:false（默认不抢游戏 / 前台应用焦点，但鼠标点击按钮与 -webkit-app-region 拖拽照常可用）；
+     · 锁定态（默认，持久化到 userData/mini-window.json）：setIgnoreMouseEvents(true) 彻底鼠标穿透，
+       小窗自己隐藏操作按钮、把底色降到极低透明度，只留带柔和阴影的歌词 / 译文 / 频谱 + 极简歌名；
+     · 解锁：小窗打开期间注册的全局快捷键 Ctrl+Alt+L（Alt+Shift+L 兜底），或主窗口播放条 #p-mini 右键；
+       小窗关闭立即注销这两个热键，不污染平时；主窗口里再点一下 #p-mini 可直接关掉小窗；
+     · 数据只走白名单通道（见 preload.js）：主窗口 → (mini-state / mini-viz) → 主进程转发 miniWin；
+       小窗按钮 → mini-control → 主进程转发主窗口执行；主进程只缓存最近一份状态，小窗加载好补发一次。
+   位置与大小同存 mini-window.json；每次打开 / 显示器变动都收进当前屏幕工作区，保证找得回来。 */
+let miniWin = null;
+let lastMiniState = null;
+let miniLocked = true;
+const MINI_DEFAULT_SIZE = { width: 620, height: 168 };
+const MINI_HOTKEYS = ['CommandOrControl+Alt+L', 'Alt+Shift+L'];
+const MINI_HOTKEY_LABEL = 'Ctrl+Alt+L';
+const MINI_FALLBACK_LABEL = 'Alt+Shift+L';
+const miniHotkeyState = { primary: false, fallback: false };
+let miniPrefs = { x: null, y: null, width: MINI_DEFAULT_SIZE.width, height: MINI_DEFAULT_SIZE.height, locked: true };
+let miniSaveTimer = null;
+let miniCreating = null;
+
+function miniPrefFile() { return path.join(app.getPath('userData'), 'mini-window.json'); }
+function miniNum(v, fallback, min, max) {
+  const n = typeof v === 'number' && isFinite(v) ? v : NaN;
+  if (!isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+function readMiniPrefs() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(miniPrefFile(), 'utf8')) || {};
+    miniPrefs = {
+      x: typeof raw.x === 'number' && isFinite(raw.x) ? Math.round(raw.x) : null,
+      y: typeof raw.y === 'number' && isFinite(raw.y) ? Math.round(raw.y) : null,
+      width: miniNum(raw.width, MINI_DEFAULT_SIZE.width, 340, 1600),
+      height: miniNum(raw.height, MINI_DEFAULT_SIZE.height, 100, 640),
+      locked: raw.locked !== false
+    };
+  } catch (e) { /* 首次运行 / 文件损坏 → 默认尺寸 + 默认锁定 */ }
+  miniLocked = miniPrefs.locked !== false;
+}
+function writeMiniPrefs() {
+  if (miniSaveTimer) { clearTimeout(miniSaveTimer); miniSaveTimer = null; }
+  try { fs.writeFileSync(miniPrefFile(), JSON.stringify(miniPrefs), 'utf8'); } catch (e) { /* ignore */ }
+}
+function scheduleMiniPrefsSave() {
+  if (miniWin && !miniWin.isDestroyed()) {
+    try { miniPrefs = Object.assign({}, miniPrefs, miniWin.getBounds()); } catch (e) { /* ignore */ }
+  }
+  if (miniSaveTimer) clearTimeout(miniSaveTimer);
+  miniSaveTimer = setTimeout(writeMiniPrefs, 280);
+}
+/* 一份窗口边界是否还不错地落在某块屏幕的工作区里（至少露出 160px 宽、48px 高） */
+function miniBoundsOnSomeDisplay(b) {
+  try {
+    for (const d of screen.getAllDisplays()) {
+      const a = d.workArea;
+      const overlapW = Math.min(b.x + b.width, a.x + a.width) - Math.max(b.x, a.x);
+      const overlapH = Math.min(b.y + b.height, a.y + a.height) - Math.max(b.y, a.y);
+      if (overlapW >= Math.min(160, b.width) && overlapH >= Math.min(48, b.height)) return true;
+    }
+  } catch (e) { /* ignore */ }
+  return false;
+}
+function fitMiniBounds() {
+  let area = { x: 0, y: 0, width: 1280, height: 800 };
+  try { area = screen.getPrimaryDisplay().workArea; } catch (e) { /* ignore */ }
+  const width = miniNum(miniPrefs.width, MINI_DEFAULT_SIZE.width, 340, Math.max(340, Math.min(1600, area.width)));
+  const height = miniNum(miniPrefs.height, MINI_DEFAULT_SIZE.height, 100, Math.max(100, Math.min(640, area.height)));
+  if (typeof miniPrefs.x === 'number' && typeof miniPrefs.y === 'number' &&
+      miniBoundsOnSomeDisplay({ x: miniPrefs.x, y: miniPrefs.y, width: width, height: height })) {
+    return { x: miniPrefs.x, y: miniPrefs.y, width: width, height: height };
+  }
+  // 没记录过 / 跑到屏幕外：默认落在主屏工作区底部居中，离底边留一点呼吸
+  return {
+    x: Math.round(area.x + (area.width - width) / 2),
+    y: Math.round(area.y + area.height - height - Math.round(area.height * 0.09)),
+    width: width,
+    height: height
+  };
+}
+function ensureMiniVisible() {
+  if (!miniWin || miniWin.isDestroyed()) return;
+  try {
+    const cur = miniWin.getBounds();
+    if (miniBoundsOnSomeDisplay(cur)) return;
+    miniWin.setBounds(fitMiniBounds());
+    scheduleMiniPrefsSave();
+  } catch (e) { /* ignore */ }
+}
+
+const MINI_STATE_DEFAULT = { title: '', artist: '', lyric: '', trans: '', hasLyrics: false, playing: false, dark: false, lyricSeq: 0, unlockKey: '' };
+/* 只收白名单字段并限长：主窗口发来的东西不原样透传给小窗 */
+function sanitizeMiniState(s) {
+  const o = s && typeof s === 'object' ? s : {};
+  const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : '');
+  return {
+    title: str(o.title, 200),
+    artist: str(o.artist, 200),
+    lyric: str(o.lyric, 400),
+    trans: str(o.trans, 400),
+    hasLyrics: o.hasLyrics === true,
+    playing: o.playing === true,
+    dark: o.dark === true,
+    lyricSeq: typeof o.lyricSeq === 'number' && isFinite(o.lyricSeq) ? Math.max(0, Math.floor(o.lyricSeq)) : 0
+  };
+}
+function miniStateForWindow() {
+  return Object.assign({}, MINI_STATE_DEFAULT, lastMiniState || {}, {
+    locked: miniLocked === true,
+    unlockKey: miniHotkeyState.primary ? MINI_HOTKEY_LABEL : miniHotkeyState.fallback ? MINI_FALLBACK_LABEL : ''
+  });
+}
+function pushMiniStateToWindow() {
+  if (!miniWin || miniWin.isDestroyed()) return;
+  try { miniWin.webContents.send('mini-state', miniStateForWindow()); } catch (e) { /* ignore */ }
+}
+function applyMiniLock() {
+  if (miniWin && !miniWin.isDestroyed()) {
+    /* 锁定时彻底鼠标穿透：游戏里鼠标怎么晃怎么点都不会误触 / 挡路 */
+    try { miniWin.setIgnoreMouseEvents(miniLocked === true); } catch (e) { logMainError('迷你小窗锁定', e); }
+  }
+  pushMiniStateToWindow();
+}
+function notifyMiniWindowState() {
+  if (!mainWin || mainWin.isDestroyed()) return;
+  try {
+    mainWin.webContents.send('mini-window-state', {
+      open: !!(miniWin && !miniWin.isDestroyed()),
+      locked: miniLocked === true,
+      hotkey: { primary: miniHotkeyState.primary, fallback: miniHotkeyState.fallback, key: MINI_HOTKEY_LABEL, fallbackKey: MINI_FALLBACK_LABEL }
+    });
+  } catch (e) { /* ignore */ }
+}
+function setMiniLocked(v) {
+  const next = v === true;
+  if (next === miniLocked) { notifyMiniWindowState(); return; }
+  miniLocked = next;
+  miniPrefs.locked = next;
+  writeMiniPrefs();
+  applyMiniLock();
+  notifyMiniWindowState();
+}
+/* 小窗打开期间才注册的解锁热键（关闭立即注销，不污染平时） */
+function unregisterMiniHotkeys() {
+  for (const key of MINI_HOTKEYS) {
+    try { globalShortcut.unregister(key); } catch (e) { /* ignore */ }
+  }
+  miniHotkeyState.primary = false;
+  miniHotkeyState.fallback = false;
+}
+function registerMiniHotkeys() {
+  unregisterMiniHotkeys();
+  if (!miniWin || miniWin.isDestroyed()) return;
+  for (let i = 0; i < MINI_HOTKEYS.length; i++) {
+    let ok = false;
+    try { ok = globalShortcut.register(MINI_HOTKEYS[i], () => setMiniLocked(!miniLocked)); } catch (e) { ok = false; }
+    if (i === 0) miniHotkeyState.primary = ok; else miniHotkeyState.fallback = ok;
+  }
+  /* 热键注册结果影响锁定提示里写的解锁键，注册完把最新的 unlockKey 补给小窗 */
+  pushMiniStateToWindow();
+  notifyMiniWindowState();
+}
+async function createMiniWindow() {
+  if (miniWin && !miniWin.isDestroyed()) {
+    try { miniWin.showInactive(); } catch (e) { /* ignore */ }
+    notifyMiniWindowState();
+    return true;
+  }
+  /* 单飞：startUiServer() 的 await 期间若连点两次打开，不能各建一个窗口（会泄漏前一个） */
+  if (miniCreating) return miniCreating;
+  miniCreating = openMiniWindowNow().finally(() => { miniCreating = null; });
+  return miniCreating;
+}
+async function openMiniWindowNow() {
+  let url = null;
+  try { url = await startUiServer(); } catch (e) { logMainError('迷你小窗', e); notifyMiniWindowState(); return false; }
+  if (miniWin && !miniWin.isDestroyed()) return true; // startUiServer 的 await 期间可能已经被另一次调用建好了
+  const b = fitMiniBounds();
+  let win = null;
+  try {
+    win = new BrowserWindow({
+      x: b.x, y: b.y, width: b.width, height: b.height,
+      minWidth: 340, minHeight: 100,
+      transparent: true,
+      frame: false,
+      backgroundColor: '#00000000',
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      resizable: true,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      hasShadow: false,
+      focusable: false,
+      show: false,
+      title: 'RhineMeow播放器 · 桌面小窗',
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        preload: path.join(__dirname, 'preload.js'),
+        spellcheck: false,
+        backgroundThrottling: false
+      }
+    });
+  } catch (e) {
+    logMainError('迷你小窗', e);
+    notifyMiniWindowState();
+    return false;
+  }
+  miniWin = win;
+  try { win.setAlwaysOnTop(true, 'screen-saver'); } catch (e) { logMainError('迷你小窗置顶', e); }
+  try { win.setIgnoreMouseEvents(miniLocked === true); } catch (e) { logMainError('迷你小窗锁定', e); }
+  win.on('move', scheduleMiniPrefsSave);
+  win.on('resize', scheduleMiniPrefsSave);
+  win.on('close', () => {
+    if (miniWin !== win) return;
+    try { miniPrefs = Object.assign({}, miniPrefs, win.getBounds()); } catch (e) { /* ignore */ }
+    writeMiniPrefs();
+  });
+  win.on('closed', () => {
+    if (miniWin !== win) return;
+    miniWin = null;
+    unregisterMiniHotkeys();
+    notifyMiniWindowState();
+  });
+  win.once('ready-to-show', () => {
+    if (win.isDestroyed()) return;
+    try { win.showInactive(); } catch (e) { /* ignore */ }
+  });
+  win.webContents.on('did-finish-load', () => { pushMiniStateToWindow(); });
+  /* 热键在窗口一建好就注册（不等 loadURL 完成）：ready-to-show 先于加载完成时，
+     锁定提示里写的解锁键也得是真实可用的那个；loadURL 失败分支与 closed 都会注销 */
+  registerMiniHotkeys();
+  /* 先把「小窗已打开」告诉主窗口，让它立刻推一份当前状态进主进程缓存；
+     mini.html 加载完 did-finish-load 时就能拿到最新状态，不用等打开通知绕一圈 */
+  notifyMiniWindowState();
+  try {
+    await win.loadURL(url + 'mini.html');
+  } catch (e) {
+    logMainError('迷你小窗', e);
+    if (win === miniWin) miniWin = null;
+    try { if (!win.isDestroyed()) win.destroy(); } catch (e2) { /* ignore */ }
+    unregisterMiniHotkeys();
+    notifyMiniWindowState();
+    return false;
+  }
+  return true;
+}
+function closeMiniWindow() {
+  if (miniWin && !miniWin.isDestroyed()) {
+    try { miniPrefs = Object.assign({}, miniPrefs, miniWin.getBounds()); } catch (e) { /* ignore */ }
+    try { miniWin.close(); } catch (e) { try { miniWin.destroy(); } catch (e2) { /* ignore */ } }
+  }
+  /* 不在这里立刻 notify：close() 之后窗口还没销毁，此刻发出去的是 open:true 的瞬时错态；
+     closed 事件里会发一次正确的 open:false。若窗口本来就已经没了，主窗口的状态本来就是 false。 */
+}
+function fromMainWinSender(e) { return !!(mainWin && !mainWin.isDestroyed() && e && e.sender === mainWin.webContents); }
+function fromMiniWinSender(e) { return !!(miniWin && !miniWin.isDestroyed() && e && e.sender === miniWin.webContents); }
+
+readMiniPrefs();
+
+/* ---- 迷你小窗 IPC：只认对应窗口自己的 webContents，不放开给别的页面 ---- */
+ipcMain.on('mini-set-open', (e, open) => {
+  if (!fromMainWinSender(e)) return;
+  if (open === true) {
+    createMiniWindow().catch((err) => logMainError('迷你小窗', err));
+  } else {
+    closeMiniWindow();
+  }
+});
+ipcMain.on('mini-set-lock', (e, locked) => {
+  if (!fromMainWinSender(e)) return;
+  setMiniLocked(locked === true);
+});
+ipcMain.on('mini-state', (e, state) => {
+  if (!fromMainWinSender(e)) return;
+  lastMiniState = sanitizeMiniState(state);
+  pushMiniStateToWindow();
+});
+ipcMain.on('mini-viz', (e, bars) => {
+  if (!fromMainWinSender(e)) return;
+  if (!miniWin || miniWin.isDestroyed()) return;
+  /* 主进程这层也收口：只透传 0..1 的有限数字（最多 96 根） */
+  const safe = Array.isArray(bars)
+    ? bars.slice(0, 96).map((v) => (typeof v === 'number' && isFinite(v) ? Math.max(0, Math.min(1, v)) : 0))
+    : [];
+  try { miniWin.webContents.send('mini-viz', safe); } catch (err) { /* ignore */ }
+});
+ipcMain.on('mini-control', (e, payload) => {
+  if (!fromMiniWinSender(e)) return;
+  const action = payload && typeof payload === 'object' ? String(payload.action || '') : '';
+  if (action === 'lock') { setMiniLocked(true); return; }
+  if (action === 'unlock') { setMiniLocked(false); return; }
+  if (action === 'close') { closeMiniWindow(); return; }
+  if (action === 'ready') { pushMiniStateToWindow(); notifyMiniWindowState(); return; }
+  if (action === 'prev' || action === 'toggle' || action === 'next') {
+    if (!mainWin || mainWin.isDestroyed()) return;
+    try { mainWin.webContents.send('mini-control', { action: action }); } catch (err) { /* ignore */ }
+  }
+});
 
 /* ---------------- IPC：快捷键状态 ---------------- */
 ipcMain.handle('get-hotkey-status', () => hotkeyState);
@@ -1434,8 +1811,8 @@ ipcMain.handle('local-audio-info', (e) => {
    也不往音乐目录写文件（派生数据不导出的约束，见文件头的数据管控说明）。
 
    用法：
-     音乐播放器.exe --recover-library                       # 恢复当前 profile 的全部旧源
-     音乐播放器.exe --user-data-dir="<旧 profile>" --recover-library   # 恢复另一个 profile
+     RhineMeow播放器.exe --recover-library                       # 恢复当前 profile 的全部旧源
+     RhineMeow播放器.exe --user-data-dir="<旧 profile>" --recover-library   # 恢复另一个 profile
 */
 const RECOVER_MODE = process.argv.includes('--recover-library');
 const INGEST_MODE = process.argv.includes('--recover-ingest');
@@ -1523,11 +1900,18 @@ ipcMain.on('recover-ack', (_e, payload) => {
   if (typeof payload.skipped === 'number') recoverStats.skipped = payload.skipped;
   if (payload.finished) recoverStats.finished++;
 });
+/* 标题栏三键配色跟随深浅主题。只接受受信页面（本机 UI 服务 / app 目录 file://），
+   只收一个布尔值；颜色与高度一律取主进程里的 TITLEBAR_THEME，不接受页面自带参数。 */
+ipcMain.on('set-titlebar-theme', (e, dark) => {
+  if (!isTrustedSender(e)) return;
+  titlebarDark = dark === true;
+  applyTitlebarTheme(mainWin, titlebarDark);
+});
 
 const RECOVER_PRELOAD = path.join(__dirname, 'preload.js');
 function makeRecoverWindow() {
   return new BrowserWindow({
-    width: 900, height: 700, show: true, title: '曲库恢复 · RHINE LAB',
+    width: 900, height: 700, show: true, title: '曲库恢复 · RhineMeow播放器',
     backgroundColor: '#14150f',
     webPreferences: { contextIsolation: true, nodeIntegration: false, preload: RECOVER_PRELOAD, spellcheck: false }
   });

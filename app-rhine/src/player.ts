@@ -1,4 +1,4 @@
-// 音乐播放器：把本地音乐库映射成"档案"，驱动三维档案阵列，并提供传输控制。
+// RhineMeow播放器：把本地音乐库映射成"档案"，驱动三维档案阵列，并提供传输控制。
 // 后端能力（NCM 解密 / B 站缓存 / 读封面 / 歌词 / 读音频）复用 Electron 的 window.desktop。
 import { setRecords, type ArchiveRecord } from "./data";
 /* ★ SelfMusic 参考算法：来源 D:\SelfMusic\web\spectrum.mjs + musicapp/selfmusic.py（见该文件头注释） */
@@ -80,6 +80,20 @@ const desktop = (window as any).desktop as
       audioExists?: (p: string) => Promise<any>;
       on?: (channel: string, cb: (data: any) => void) => void;
       getHotkeyStatus?: () => Promise<any>;
+      /** 标题栏三键配色跟随主题：只传布尔，颜色由主进程固定表决定 */
+      setTitlebarTheme?: (dark: boolean) => void;
+      /** 桌面迷你小窗（歌词 / 频谱悬浮窗）：白名单通道的封装，见 preload.js desktop.mini */
+      mini?: {
+        setOpen?: (open: boolean) => void;
+        setLock?: (locked: boolean) => void;
+        pushState?: (state: unknown) => void;
+        pushViz?: (bars: number[]) => void;
+        control?: (action: string) => void;
+        onWindowState?: (cb: (data: any) => void) => void;
+        onState?: (cb: (data: any) => void) => void;
+        onViz?: (cb: (bars: number[]) => void) => void;
+        onControl?: (cb: (data: any) => void) => void;
+      };
     }
   | undefined;
 
@@ -92,11 +106,34 @@ let mode = "list"; // list | order | single | shuffle
 /* 调试钩子已移除（原 ?viztest / ?diag 开关） */
 const LIB_LOAD_TIMEOUT = 8000;
 let orderSeq = 0;
-let currentUrl: string | null = null;
 let pendingSeek = 0;
 let posSavedAt = 0;
-const audio = new Audio();
-audio.preload = "metadata";
+/* ================= 双通道音频（A/B 轮换）与切歌淡入淡出 =================
+   以前只有一根 `new Audio()`，切歌只能硬停再硬起。现在两条独立通道轮着当主通道：
+     · `activeIdx` 指当前主通道，`audio` 永远指向它的元素（老代码里的 audio.* 照旧读主通道）；
+     · 另一条是"后台通道"：切歌时旧歌留在原地渐弱（fadeOut），新歌在另一条上从 0 渐强（fadeIn）；
+     · 频谱接线：chA→gainA、chB→gainB 两路各调包络 → masterGain（总音量）→ analyser → destination，
+       淡入淡出期间两首歌平滑混进同一张频谱；
+     · AudioContext 还没建 / 不可用时退化成直接调两条 <audio> 的 volume（主音量 × 包络）。
+   objectURL（blob:）跟着通道走：旧通道的地址必须等它**彻底停掉**才 revoke，
+   提前回收会爆 MediaError / 杂音。 */
+interface AudioChannel {
+  el: HTMLAudioElement;
+  /** 这条通道上由我们创建的 objectURL；换源 / 停通道时才回收 */
+  url: string | null;
+}
+const channels: AudioChannel[] = [0, 1].map(() => {
+  const el = new Audio();
+  el.preload = "metadata";
+  return { el, url: null };
+});
+let activeIdx = 0;
+let audio: HTMLAudioElement = channels[0].el;
+/** 每条通道的淡入淡出增益（音频图建立后才有值） */
+const channelGain: (GainNode | null)[] = [null, null];
+let masterGain: GainNode | null = null;
+/** 主音量（播放条音量条 / 媒体键音量共用）。有音频图时落在 masterGain 上，不跟淡入淡出打架 */
+let masterVol = 0.8;
 /* ★ 变速必须"保音调"（time-stretch 而不是 resample）。
    两个属性名都要设：Chromium 认 `preservesPitch`，而 webkit 内核 / 旧版 Electron
    只认 `webkitPreservesPitch`。不显式打开的话，0.75× 会明显发闷、1.5× 会变成"花栗鼠"
@@ -105,21 +142,302 @@ audio.preload = "metadata";
    因为"浏览器默认值"是随版本变化的，不能靠猜。 */
 function applyPreservePitch() {
   let supported = false;
-  try {
-    if ("preservesPitch" in audio) {
-      (audio as any).preservesPitch = true;
-      supported = true;
+  for (const { el } of channels) {
+    try {
+      if ("preservesPitch" in el) {
+        (el as any).preservesPitch = true;
+        supported = true;
+      }
+      if ("webkitPreservesPitch" in el) {
+        (el as any).webkitPreservesPitch = true;
+        supported = true;
+      }
+    } catch {
+      /* ignore */
     }
-    if ("webkitPreservesPitch" in audio) {
-      (audio as any).webkitPreservesPitch = true;
-      supported = true;
-    }
-  } catch {
-    /* ignore */
   }
   return supported;
 }
 const PRESERVE_PITCH_SUPPORTED = applyPreservePitch();
+
+/* ---------- 切歌淡入淡出：开关与时长（存 localStorage，设置面板里可调） ---------- */
+const LS_XFADE_ON = "rhine-crossfade";
+const LS_XFADE_SEC = "rhine-crossfade-sec";
+const XFADE_MIN_SEC = 0.5;
+const XFADE_MAX_SEC = 5;
+const XFADE_DEFAULT_SEC = 2.2;
+function readXfadeOn(): boolean {
+  try {
+    return localStorage.getItem(LS_XFADE_ON) !== "0";
+  } catch {
+    return true;
+  }
+}
+function readXfadeSec(): number {
+  try {
+    const v = Number(localStorage.getItem(LS_XFADE_SEC));
+    if (Number.isFinite(v) && v >= XFADE_MIN_SEC && v <= XFADE_MAX_SEC) return Math.round(v * 10) / 10;
+  } catch {
+    /* ignore */
+  }
+  return XFADE_DEFAULT_SEC;
+}
+let xfadeOnPref = readXfadeOn();
+let xfadeSecPref = readXfadeSec();
+export function crossfadeEnabled(): boolean {
+  return xfadeOnPref;
+}
+export function crossfadeSeconds(): number {
+  return xfadeSecPref;
+}
+export function setCrossfadeEnabled(on: boolean) {
+  xfadeOnPref = on;
+  try {
+    localStorage.setItem(LS_XFADE_ON, on ? "1" : "0");
+  } catch {
+    /* ignore */
+  }
+  /* 关掉时正在叠音的那点过渡不必硬切：下一拍自然收尾即可（settle 会立刻停掉淡出通道） */
+  if (!on) settleCrossfade();
+}
+export function setCrossfadeSeconds(sec: number): number {
+  const v = Number(sec);
+  xfadeSecPref = Number.isFinite(v)
+    ? Math.max(XFADE_MIN_SEC, Math.min(XFADE_MAX_SEC, Math.round(v * 10) / 10))
+    : XFADE_DEFAULT_SEC;
+  try {
+    localStorage.setItem(LS_XFADE_SEC, String(xfadeSecPref));
+  } catch {
+    /* ignore */
+  }
+  return xfadeSecPref;
+}
+/* 过渡曲线：淡出用带对数感的缓降 cos^1.45（半程约 0.60，既不赖在 0.71 拖沓，
+   也不至于直坠生硬），淡入用 sin^0.92 顺滑跟上；两条曲线在两端都收得平滑。 */
+function fadeOutCurve(t: number): number {
+  return Math.pow(Math.cos((t * Math.PI) / 2), 1.45);
+}
+function fadeInCurve(t: number): number {
+  return Math.pow(Math.sin((t * Math.PI) / 2), 0.92);
+}
+type FadeState = { idx: number; start: number; dur: number };
+let fadeOut: FadeState | null = null;
+let fadeIn: FadeState | null = null;
+let pendingFadeIn: { idx: number; dur: number; at: number } | null = null;
+let fadeRaf = 0;
+/** 某条通道此刻应有的包络（0..1）。音频图重接 / 改主音量时用它还原当前状态 */
+function envelopeOf(idx: number, now: number): number {
+  if (fadeOut && fadeOut.idx === idx) {
+    const t = Math.min(1, Math.max(0, (now - fadeOut.start) / fadeOut.dur));
+    return fadeOutCurve(t);
+  }
+  if (fadeIn && fadeIn.idx === idx) {
+    const t = Math.min(1, Math.max(0, (now - fadeIn.start) / fadeIn.dur));
+    return fadeInCurve(t);
+  }
+  if (pendingFadeIn && pendingFadeIn.idx === idx) return 0;
+  return idx === activeIdx ? 1 : 0;
+}
+/** 把包络落到对应通道：有音频图走 GainNode（元素音量固定 1），没有就乘进元素 volume */
+function setChannelEnvelope(idx: number, env: number) {
+  const e = Math.max(0, Math.min(1, env));
+  const el = channels[idx].el;
+  const g = channelGain[idx];
+  if (g && actx) {
+    try {
+      g.gain.value = e;
+    } catch {
+      /* ignore */
+    }
+    if (el.volume !== 1) {
+      try {
+        el.volume = 1;
+      } catch {
+        /* ignore */
+      }
+    }
+    return;
+  }
+  try {
+    el.volume = Math.max(0, Math.min(1, masterVol * e));
+  } catch {
+    /* ignore */
+  }
+}
+/** 主音量：有音频图就调 masterGain（不被淡入淡出覆盖），没有则按包络乘进两条元素 */
+function setMasterVolume(v: number) {
+  masterVol = Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0));
+  if (masterGain && actx) {
+    try {
+      masterGain.gain.value = masterVol;
+    } catch {
+      /* ignore */
+    }
+  }
+  const now = performance.now();
+  for (let i = 0; i < 2; i++) {
+    if (channelGain[i] && actx) continue; // 有图时总音量只由 masterGain 管
+    try {
+      channels[i].el.volume = Math.max(0, Math.min(1, masterVol * envelopeOf(i, now)));
+    } catch {
+      /* ignore */
+    }
+  }
+}
+/** 把某条通道彻底停干净：暂停、清源、回收它自己的 blob 地址、增益归零 */
+function hardStopChannel(idx: number) {
+  const ch = channels[idx];
+  try {
+    ch.el.pause();
+  } catch {
+    /* ignore */
+  }
+  ch.el.removeAttribute("src");
+  try {
+    ch.el.load?.();
+  } catch {
+    /* ignore */
+  }
+  if (ch.url) {
+    try {
+      URL.revokeObjectURL(ch.url);
+    } catch {
+      /* ignore */
+    }
+    ch.url = null;
+  }
+  const g = channelGain[idx];
+  if (g && actx) {
+    try {
+      g.gain.value = 0;
+    } catch {
+      /* ignore */
+    }
+  } else {
+    try {
+      ch.el.volume = 0;
+    } catch {
+      /* ignore */
+    }
+  }
+  if (fadeOut && fadeOut.idx === idx) fadeOut = null;
+  if (fadeIn && fadeIn.idx === idx) fadeIn = null;
+  if (pendingFadeIn && pendingFadeIn.idx === idx) pendingFadeIn = null;
+}
+function startPendingFadeIn() {
+  if (!pendingFadeIn) return;
+  const p = pendingFadeIn;
+  pendingFadeIn = null;
+  if (p.idx !== activeIdx) return; // 通道已经又换过了，这次淡入作废
+  fadeIn = { idx: p.idx, start: performance.now(), dur: Math.max(1, p.dur) };
+  kickFade();
+}
+function kickFade() {
+  if (!fadeRaf && (fadeOut || fadeIn || pendingFadeIn)) fadeRaf = requestAnimationFrame(fadeStep);
+}
+function fadeStep() {
+  fadeRaf = 0;
+  const now = performance.now();
+  /* 兜底：新通道迟迟没开始播（异步源失败等）别把它永久压在 0，超时直接拉满 */
+  if (pendingFadeIn && now - pendingFadeIn.at >= pendingFadeIn.dur + 1500) startPendingFadeIn();
+  if (fadeOut) {
+    const t = Math.min(1, Math.max(0, (now - fadeOut.start) / fadeOut.dur));
+    setChannelEnvelope(fadeOut.idx, fadeOutCurve(t));
+    if (t >= 1) {
+      const idx = fadeOut.idx;
+      fadeOut = null;
+      hardStopChannel(idx);
+    }
+  }
+  if (fadeIn) {
+    const t = Math.min(1, Math.max(0, (now - fadeIn.start) / fadeIn.dur));
+    setChannelEnvelope(fadeIn.idx, fadeInCurve(t));
+    if (t >= 1) {
+      setChannelEnvelope(fadeIn.idx, 1);
+      fadeIn = null;
+    }
+  }
+  if (fadeOut || fadeIn || pendingFadeIn) fadeRaf = requestAnimationFrame(fadeStep);
+}
+/** 立刻收尾：停掉淡出通道、把主通道恢复到满增益、清掉待淡入（暂停 / 拖动 / 硬切时用） */
+function settleCrossfade() {
+  const outIdx = fadeOut ? fadeOut.idx : -1;
+  pendingFadeIn = null;
+  fadeIn = null;
+  fadeOut = null;
+  if (fadeRaf) {
+    cancelAnimationFrame(fadeRaf);
+    fadeRaf = 0;
+  }
+  if (outIdx >= 0) hardStopChannel(outIdx);
+  setChannelEnvelope(activeIdx, 1);
+}
+/** 换到另一条通道开始叠音：旧通道留在原地渐弱，新通道增益归零等它的 play 事件再淡入。
+    快速连点切歌时，目标通道（= 上一次还没淡完的那条）立刻停掉 —— 最多两条同时出声。 */
+function beginCrossfadeSwitch(durMs: number) {
+  if (fadeRaf) {
+    cancelAnimationFrame(fadeRaf);
+    fadeRaf = 0;
+  }
+  pendingFadeIn = null;
+  fadeIn = null;
+  fadeOut = null;
+  const from = activeIdx;
+  const to = 1 - activeIdx;
+  hardStopChannel(to);
+  activeIdx = to;
+  audio = channels[to].el;
+  const dur = Math.max(1, durMs);
+  setChannelEnvelope(to, 0);
+  fadeOut = { idx: from, start: performance.now(), dur };
+  pendingFadeIn = { idx: to, dur, at: performance.now() };
+  kickFade();
+}
+/** 手动切歌能不能叠音：开着淡入淡出、正在出声、切到的是另一首、且元素里真有音源 */
+function canCrossfadeSwitch(s: Song): boolean {
+  if (!xfadeOnPref) return false;
+  if (!(xfadeSecPref > 0)) return false;
+  if (s.id === currentId) return false;
+  if (audio.paused || audio.ended) return false;
+  if (!hasAudioSource()) return false;
+  return true;
+}
+/** 自然播完时叠音的"下一首是谁"（与 playNext 的选择逻辑一致，但不产生副作用） */
+function nextIndexForCrossfade(): number {
+  if (songs.length < 2) return -1;
+  for (const id of nextQueue) {
+    const at = songs.findIndex((x) => x.id === id);
+    if (at >= 0 && songs[at].id !== currentId) return at;
+  }
+  const i = currentIndex();
+  if (i < 0) return -1;
+  if (mode === "shuffle") {
+    let j = i;
+    for (let k = 0; k < 8 && j === i; k++) j = Math.floor(Math.random() * songs.length);
+    return j === i ? (i + 1) % songs.length : j;
+  }
+  if (mode === "order") return i < songs.length - 1 ? i + 1 : -1;
+  return (i + 1) % songs.length;
+}
+/** 由主通道的 timeupdate 驱动：离曲尾 <= 淡入淡出时长时，提前在另一条通道起播下一首 */
+function maybeCrossfadeAtEnd() {
+  if (!xfadeOnPref) return;
+  if (mode === "single") return;
+  if (fadeOut || fadeIn || pendingFadeIn) return;
+  if (audio.paused || audio.ended) return;
+  const dur = audio.duration;
+  const sec = xfadeSecPref;
+  if (!dur || !isFinite(dur) || dur <= sec * 2) return;
+  const remain = dur - (audio.currentTime || 0);
+  if (remain <= 0 || remain > sec) return;
+  const ni = nextIndexForCrossfade();
+  if (ni < 0) return;
+  const next = songs[ni];
+  if (!next || next.id === currentId) return;
+  /* 过渡时长取"到曲尾的剩余时间"和设定值的较小者：旧歌刚好在淡完那一刻结束 */
+  const durMs = Math.max(120, Math.min(sec * 1000, remain * 1000));
+  playAtIndex(ni, next, durMs);
+}
 const listeners: (() => void)[] = [];
 
 export function onLibraryChange(fn: () => void) {
@@ -937,9 +1255,11 @@ function isAsyncBiliSource(s: Song | null | undefined): boolean {
       先置 loadedId=null，旧源排队迟到的 error 会被 1.4 的闸门拦掉。
       reason 传入则作为本次失败原因，否则沿用 lastSourceError（为空时补默认文案）。 */
 function clearAudioSource(s: Song | null, autoplay: boolean, reason = "") {
-  const oldUrl = currentUrl;
+  settleCrossfade();
+  const ch = channels[activeIdx];
+  const oldUrl = ch.url;
   loadedId = null;
-  currentUrl = null;
+  ch.url = null;
   audio.pause();
   audio.removeAttribute("src");
   audio.load?.();
@@ -953,6 +1273,7 @@ function clearAudioSource(s: Song | null, autoplay: boolean, reason = "") {
 let loadSeq = 0;
 async function loadBiliAudio(s: Song, autoplay: boolean) {
   const token = ++loadSeq;
+  const ci = activeIdx;
   loadedId = null; // 装好之前不算"已装载"，用户这时点它 playAt 会真的来加载
   armPendingSeek(s);
   /* ★ 不再只在 autoplay 时暂停：异步备源要跑 healsSongPathsOnce + 重建副本 + 读字节，
@@ -962,10 +1283,10 @@ async function loadBiliAudio(s: Song, autoplay: boolean) {
      一次性、很轻（每首两次 stat），但能彻底断掉"文件不存在：C:\Users\KONOMI~1\..."。 */
   await healsSongPathsOnce();
   await ensurePlayableSource(s, false);
-  if (token !== loadSeq || currentId !== s.id) return;
+  if (token !== loadSeq || currentId !== s.id || ci !== activeIdx) return;
   /* 读字节转 blob。这是该路径唯一可行的装载方式（file:// 会被拦）。 */
   const blob = await blobUrlOf(s);
-  if (token !== loadSeq || currentId !== s.id) {
+  if (token !== loadSeq || currentId !== s.id || ci !== activeIdx) {
     if (blob) URL.revokeObjectURL(blob);
     return;
   }
@@ -977,11 +1298,12 @@ async function loadBiliAudio(s: Song, autoplay: boolean) {
     clearAudioSource(s, autoplay);
     return;
   }
-  const oldUrl = currentUrl;
-  currentUrl = blob;
+  const ch = channels[ci];
+  const oldUrl = ch.url;
+  ch.url = blob;
   audio.src = blob;
   loadedId = s.id;
-  if (oldUrl && oldUrl !== currentUrl) URL.revokeObjectURL(oldUrl);
+  if (oldUrl && oldUrl !== ch.url) URL.revokeObjectURL(oldUrl);
   if (autoplay) audio.play().catch(() => {});
 }
 /** 系统设置里的"音频质量"一行：把几件"默认行为不透明"的事摊开给用户看。
@@ -1011,6 +1333,22 @@ export function audioQualityMarkup(): string {
       `</span></div>` +
     `<span id="aq-beatmap" class="settings-value">读取中…</span>` +
     `<input type="checkbox" id="aq-beatmap-toggle" ${beatEnabledPref ? "checked" : ""}/><i class="toggle"></i></label>`
+  );
+}
+/** 系统设置 → 切歌淡入淡出（双通道叠音）：开关 + 时长滑块（0.5–5.0 秒，默认开、2.2 秒）。
+    偏好存 localStorage（rhine-crossfade / rhine-crossfade-sec），由下面的 setter 收口。 */
+export function crossfadeMarkup(): string {
+  const sec = xfadeSecPref.toFixed(1);
+  return (
+    `<label><div><strong>CROSSFADE</strong><span>` +
+    `切歌淡入淡出：上一首渐弱、下一首渐强，两首歌平滑叠音过渡（手动切歌与自然播完都生效）` +
+    `</span></div>` +
+    `<input type="checkbox" id="aq-crossfade-toggle" ${xfadeOnPref ? "checked" : ""}/><i class="toggle"></i></label>` +
+    `<label class="crossfade-row"><div><strong>CROSSFADE TIME</strong><span>` +
+    `叠音过渡时长（0.5–5.0 秒）` +
+    `</span></div>` +
+    `<input type="range" id="aq-crossfade-sec" min="${XFADE_MIN_SEC}" max="${XFADE_MAX_SEC}" step="0.1" value="${sec}" aria-label="切歌淡入淡出时长" ${xfadeOnPref ? "" : "disabled"}/>` +
+    `<output id="aq-crossfade-sec-out">${sec} s</output></label>`
   );
 }
 /** 填充 audioQualityMarkup() 里的两个占位。打开设置面板后调一次。 */
@@ -1197,20 +1535,23 @@ function loadSongAudio(s: Song, autoplay = false) {
   }
   /* 同步音源（File → objectURL）：先把新 src 换上去，再回收旧 blob 地址。
      反过来会让旧音频在仍被使用时被 revoke。没有 File 就清回无音源，
-     loadedId 保持 null —— 不许把"什么都没装"记成"已装载"。 */
-  const oldUrl = currentUrl;
+      loadedId 保持 null —— 不许把"什么都没装"记成"已装载"。 */
+  const ch = channels[activeIdx];
+  const oldUrl = ch.url;
   loadedId = null;
   if (s.file) {
-    currentUrl = URL.createObjectURL(s.file);
-    audio.src = currentUrl;
+    ch.url = URL.createObjectURL(s.file);
+    audio.src = ch.url;
     loadedId = s.id;
-    if (oldUrl && oldUrl !== currentUrl) URL.revokeObjectURL(oldUrl);
+    if (oldUrl && oldUrl !== ch.url) URL.revokeObjectURL(oldUrl);
   } else {
     clearAudioSource(s, autoplay, "这一首没有可用的本地副本");
   }
   armPendingSeek(s);
 }
-function selectSong(id: string, autoplay = false) {
+function selectSong(id: string, autoplay = false, keepCrossfade = false) {
+  /* 不是叠音切歌（暂停中切歌 / 打开档案 / 删曲目）→ 立刻把还在淡出的旧通道停掉 */
+  if (!keepCrossfade) settleCrossfade();
   /* ★ 离开这一首时**不落位置**了：以前这里会把 audio.currentTime 写进 leaving.pos 再落库，
      于是每首歌都攒下自己的"上次听到哪"。现在只有全局播放头那一条，切歌就等于把它换成新的一首。
      内存里也一并清掉 —— 启动恢复时会把位置摆在那一首的 s.pos 上，不清的话
@@ -1284,7 +1625,14 @@ export function playAt(i: number) {
     followWithArchive(i);
     return;
   }
-  selectSong(s.id, true);
+  playAtIndex(i, s);
+}
+/** 真正起播某一首。crossfadeMs > 0 表示已经由调用方决定叠音（自然播完那一路），
+    否则按当前状态自动判断（正在播放时的手动切歌会走双通道叠音）。 */
+function playAtIndex(i: number, s: Song, crossfadeMs = 0) {
+  const xfMs = crossfadeMs > 0 ? crossfadeMs : canCrossfadeSwitch(s) ? xfadeSecPref * 1000 : 0;
+  if (xfMs > 0) beginCrossfadeSwitch(xfMs);
+  selectSong(s.id, true, xfMs > 0);
   markRestored(false);
   s.plays = (s.plays || 0) + 1;
   persist(s);
@@ -1424,6 +1772,7 @@ function invalidatePrefetch() {
 export function playPrev() {
   if (!songs.length) return;
   if (audio.currentTime > 3) {
+    settleCrossfade();
     audio.currentTime = 0;
     return;
   }
@@ -1474,8 +1823,8 @@ function handleMediaKey(payload: string | { action?: string; source?: string }) 
 }
 /** 音量 ±：耳机上的音量键（若被绑成组合键）走这条。同步音量条与 localStorage。 */
 function nudgeVolume(delta: number) {
-  const v = Math.max(0, Math.min(1, (audio.volume || 0) + delta));
-  audio.volume = v;
+  const v = Math.max(0, Math.min(1, masterVol + delta));
+  setMasterVolume(v);
   const volEl = document.querySelector<HTMLInputElement>("#p-vol");
   if (volEl) volEl.value = String(Math.round(v * 100));
   try {
@@ -1593,8 +1942,13 @@ export function removeSong(id: string) {
     } else {
       currentId = null;
       loadedId = null;
+      settleCrossfade();
       audio.pause();
       audio.removeAttribute("src");
+      audio.load?.();
+      const u = channels[activeIdx].url;
+      channels[activeIdx].url = null;
+      if (u) URL.revokeObjectURL(u);
     }
   }
   /* notify() 现在会把播放列表一起重画（见上面的注释），所以删完这一行立刻消失。 */
@@ -2023,6 +2377,8 @@ function renderNow() {
      封面没变时只是比一次字符串，几乎零开销。 */
   refreshCoverAccent();
   renderList();
+  stepMiniLyric();
+  pushMiniState();
 }
 
 /* ---------- 分析节拍与引擎常量（v2.7.7：算法只剩 SelfMusic 一条） ----------
@@ -2373,15 +2729,20 @@ export function setSmDecor(level: number) {
    ★ PCM 活路径**不需要** analyserNode：整曲 PCM 已经在驱动引擎了。
      以前这里只认 analyserNode，于是接管音频图失败（vizDenied）时，
      连 PCM 那条本来能用的路径一起被门掉 —— 明明有数据，画面却一动不动。 */
+/* 主窗最小化时，如果桌面小窗正需要频谱（无歌词播放中），分析不能停：
+   小窗的柱子直接取引擎喂出的 miniBars，停了这个循环小窗就只剩静止的旧值 */
+function vizSuspended(): boolean {
+  return vizMinimized && !miniVizNeeded();
+}
 function vizAnalysing() {
-  if (vizMinimized) return false;
+  if (vizSuspended()) return false;
   if (audio.paused) return false;
   return (smPcmState === "pcm" && Boolean(smDriver)) || Boolean(analyserNode);
 }
 /** 起分析定时器（幂等：已经在跑就不重复起）。
     节拍固定 16ms —— 与 SelfMusic mainwindow 的 QTimer（v2.7.6 起唯一档）一致。 */
 function armVizAnalysis() {
-  if (vizMinimized || vizTimer !== null || !vizAnalysing()) return;
+  if (vizSuspended() || vizTimer !== null || !vizAnalysing()) return;
   vizTimer = setTimeout(analysisTick, SM_ANALYSIS_MS);
 }
 function stopVizAnalysis() {
@@ -2391,7 +2752,7 @@ function stopVizAnalysis() {
 /* 一个分析 tick：取时域 → 喂 SelfMusic 活路径 → 出图。 */
 function analysisTick() {
   vizTimer = null;
-  if (vizMinimized) return;
+  if (vizSuspended()) return;
   /* 详情页画布和播放条缩略频谱都没有了才停：只剩播放条时分析仍要继续喂 miniBars */
   if ((!spectrum && !specEl) || !vizAnalysing()) return;
   /* ★ 门控必须认两条腿：PCM 活路径（smPcmState === "pcm" 且有 driver，不需要
@@ -2547,14 +2908,33 @@ async function ensureAnalyser(): Promise<AnalyserNode | null> {
        ★ 音质优化：本函数**不做任何额外处理** —— 无参构造的 AudioContext 已经跟随
          输出设备速率（规范行为），重采样该省的自然就省了。曾经画蛇添足传过
          `sampleRate: 0`（非法值、直接抛错），见上面那段；不要重蹈。 */
-    const source = ctx.createMediaElementSource(audio);
     const node = ctx.createAnalyser();
     /* 分析窗长固定 4096 点 —— 与 SelfMusic 的 SpectrumAnalyzer(fft_size=4096) 一致
        （低频分辨率更好、快鼓点分得开）。AnalyserNode 要求 2 的幂。 */
     node.fftSize = SPECTRUM_WINDOW_REF;
     node.smoothingTimeConstant = 0.6;
-    source.connect(node);
+    /* ★ 双通道混音（切歌淡入淡出）：chA→gainA、chB→gainB 两路各调包络，
+       汇入 masterGain（总音量）→ analyser（实时频谱读到的就是两首的混合）→ destination。 */
+    const master = ctx.createGain();
+    master.gain.value = masterVol;
+    master.connect(node);
     node.connect(ctx.destination);   // ← 这一句必须有，否则整条链路悬空、无声且无频谱
+    for (let i = 0; i < 2; i++) {
+      const el = channels[i].el;
+      const source = ctx.createMediaElementSource(el);
+      const g = ctx.createGain();
+      g.gain.value = envelopeOf(i, performance.now());
+      source.connect(g);
+      g.connect(master);
+      channelGain[i] = g;
+      /* 接管进音频图后元素音量固定 1：总音量只由 masterGain 管，免得再被元素音量叠一层 */
+      try {
+        el.volume = 1;
+      } catch {
+        /* ignore */
+      }
+    }
+    masterGain = master;
     actx = ctx;
     analyserNode = node;
     timeData = new Float32Array(node.fftSize);    vizAttempts = 0;        // 成功：重试计数归零
@@ -2645,7 +3025,10 @@ function vizFrame(ts: number) {
 function vizStop() {
   if (vizRaf) cancelAnimationFrame(vizRaf);
   vizRaf = 0;
+  /* 主窗不可见但小窗还要频谱：重画停了，分析继续跑（引擎数据照常更新 miniBars，
+     只是没有 rAF 去画主画布） */
   stopVizAnalysis();
+  if (miniVizNeeded()) armVizAnalysis();
 }
 /** 离开详情页：只放掉详情页那一份频谱实例。
     ★ 精确名字（main.ts 那边按这个名调用）：disposeDetailViz。
@@ -2657,12 +3040,16 @@ export function disposeDetailViz(): void {
   spectrum = null;
 }
 async function startViz() {
-  if (vizMinimized) return;
+  if (vizSuspended()) return;
   const node = await ensureAnalyser();
   if (!node) return;
   if (actx && actx.state !== "running") await actx.resume().catch(() => {});
   /* await 期间可能已被最小化 / 隐藏：这里不复查的话，刚被 vizStop 停掉的循环会被这次回来重新挂上。 */
-  if (vizMinimized || document.hidden) return;
+  if (vizMinimized || document.hidden) {
+    /* 不挂重画 rAF；小窗要频谱时只把分析定时器接上 */
+    if (miniVizNeeded()) armVizAnalysis();
+    return;
+  }
   if (!vizRaf) vizRaf = requestAnimationFrame(vizFrame);
   armVizAnalysis();
 }
@@ -2772,6 +3159,7 @@ export function toggleLyricTrans(): void {
   lyricLastActive = -1;
   lastSingleLyricSig = "";
   stepLyrics();
+  stepMiniLyric();
 }
 /** 详情区只有一行"当前歌词"字幕：跟着播放进度整行替换，不做滚动列表。 */
 /* ★ 歌词游标：不再每次线性重扫。
@@ -3055,6 +3443,7 @@ export function seekLyricRow(target: HTMLElement): void {
   /* seek 到那一行往前一点点，让"这一行"立刻成为当前行（否则正好卡在边界上，
      高亮会停在前一行，看着像没跳） */
   const to = Math.max(0, t - 0.01);
+  settleCrossfade();
   try {
     audio.currentTime = to;
   } catch {
@@ -3198,6 +3587,7 @@ function buildUI() {
         <button id="p-import" title="导入音乐（右键 ＝ 导入整个文件夹）">＋</button>
         <button id="p-bili" title="导入 B 站缓存（选择本机缓存文件夹，自动识别其中的音频）" aria-label="导入 B 站缓存"><svg class="ico-line" viewBox="0 0 24 24" width="15" height="15"><rect x="3.4" y="7.6" width="17.2" height="11.8" rx="2.4"/><path d="M8.4 3.8 12 7.2l3.6-3.4"/></svg></button>
         <button id="p-list" title="播放列表 ／ 档案阵列">☰</button>
+        <button id="p-mini" title="桌面小窗（歌词 / 频谱）" aria-label="桌面小窗" aria-pressed="false"><svg class="ico-line" viewBox="0 0 24 24" width="15" height="15"><rect x="3.2" y="5.4" width="17.6" height="13.2" rx="2.6"/><path d="M3.6 14.9h16.8"/><path d="M7.6 17.5h5.8"/></svg></button>
       </div>
     </div>
     <div class="p-mid">
@@ -3289,6 +3679,16 @@ function buildUI() {
     else toast("还没有正在播放的曲目");
   });
   bar.querySelector("#p-list")!.addEventListener("click", () => listEl!.classList.toggle("open"));
+  /* 桌面小窗：左键开 / 关；小窗开着时右键切锁定（锁定中右键 = 解锁；未锁定右键 = 重新锁定） */
+  const miniBtn = bar.querySelector<HTMLButtonElement>("#p-mini");
+  miniBtn?.addEventListener("click", () => {
+    if (!desktop?.mini?.setOpen) return;
+    desktop.mini.setOpen(!miniOpen);
+  });
+  miniBtn?.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    if (miniOpen) desktop?.mini?.setLock?.(!miniLocked);
+  });
   /* 播放速度：1× → 1.25× → 1.5× → 2× → 0.75× 循环（原来独立播放器有的倍速） */
   const rateBtn = bar.querySelector("#p-rate") as HTMLButtonElement;
   const rates = [1, 1.25, 1.5, 2, 0.75];
@@ -3302,7 +3702,8 @@ function buildUI() {
   }
   const applyRate = () => {
     const r = rates[rateIndex];
-    audio.playbackRate = r;
+    /* 双通道都设：叠音时新旧两首用同一个速度 */
+    for (const { el } of channels) el.playbackRate = r;
     rateBtn.textContent = (r === 1 ? "1" : String(r)) + "×";
     rateBtn.classList.toggle("lit", r !== 1);
     rateBtn.title = "播放速度：" + r + "×（点击切换）";
@@ -3326,11 +3727,11 @@ function buildUI() {
   } catch {
     /* ignore */
   }
-  audio.volume = savedVolume;
+  setMasterVolume(savedVolume);
   volEl.value = String(Math.round(savedVolume * 100));
   volEl.addEventListener("input", () => {
     const v = Number(volEl.value) / 100;
-    audio.volume = v;
+    setMasterVolume(v);
     try {
       localStorage.setItem("rhine-volume", String(v));
     } catch {
@@ -3338,6 +3739,8 @@ function buildUI() {
     }
   });
   bar.querySelector("#p-seek")!.addEventListener("input", (e) => {
+    /* 拖进度条 = 立刻收掉还在淡出的旧通道，别让它继续在背后响 */
+    settleCrossfade();
     if (audio.duration) audio.currentTime = (Number((e.target as HTMLInputElement).value) / 1000) * audio.duration;  });
   listEl.addEventListener("click", (e) => {
     const t = e.target as HTMLElement;
@@ -3396,6 +3799,7 @@ function buildUI() {
   if (nowBlock) nowBlock.title = "点击曲名打开这一首的档案；点播放条其它位置回到档案阵列";
   renderNow();
   paintTicks();
+  initMiniBridge();
 }
 
 /* ---------- 详情区：把"档案内容"改造成曲目面板 ---------- */
@@ -3847,7 +4251,17 @@ export function mountSongDetail(root: ParentNode) {
    强制重建副本，再退回 blob 播放。旧界面 app/index.html 里就有这一段，重写时一并丢了 ——
    于是导入进来的曲目点了没反应也没提示。每首只自愈一次，避免来回重试。 */
 let playbackErrorHandling = false;
-audio.addEventListener("error", async () => {
+/* 两条通道都挂监听，但**只认当前主通道**：后台淡出通道的 ended / pause / timeupdate / error
+   一律忽略 —— 否则旧歌自然播完的 ended 会把新歌也切走，淡出通道被停时的 pause 会误存播放头。 */
+function bindActive(type: string, handler: (ev: Event) => void) {
+  for (const { el } of channels) {
+    el.addEventListener(type, (ev) => {
+      if (el !== audio) return;
+      handler(ev);
+    });
+  }
+}
+bindActive("error", async () => {
   const s = currentSong();
   /* 防误报闸：只有"当前这首真的装在元素里、且 src 属性非空"的错误才算数。
      切歌 / 清源后旧源排队迟到的 error（loadedId 已归 null 或已换歌）一律吞掉。 */
@@ -3872,11 +4286,12 @@ audio.addEventListener("error", async () => {
         if (!blob && s.localPath) blob = await blobUrlOf(s, false);
         if (blob) {
           /* 与 loadBiliAudio 同一个顺序：先换 src、再回收旧地址 */
-          const oldUrl = currentUrl;
-          currentUrl = blob;
+          const ch = channels[activeIdx];
+          const oldUrl = ch.url;
+          ch.url = blob;
           audio.src = blob;
           loadedId = s.id;
-          if (oldUrl && oldUrl !== currentUrl) URL.revokeObjectURL(oldUrl);
+          if (oldUrl && oldUrl !== ch.url) URL.revokeObjectURL(oldUrl);
           audio.play().catch(() => {});
           playbackErrorHandling = false;
           return;
@@ -3904,7 +4319,7 @@ audio.addEventListener("error", async () => {
 });
 
 /* ---------- 事件 ---------- */
-audio.addEventListener("timeupdate", () => {
+bindActive("timeupdate", () => {
   const cur = audio.currentTime || 0;
   const dur = audio.duration || 0;
   const seek = document.querySelector("#p-seek") as HTMLInputElement | null;
@@ -3925,9 +4340,12 @@ audio.addEventListener("timeupdate", () => {
      量很小，换来的是"不管是正常关窗还是被强杀，下次启动都能显示上次的位置"。 */
   savePlayhead();
   stepLyrics();
+  stepMiniLyric();
   maybePrefetch();
+  /* 自然播完的叠音：离曲尾 <= 淡入淡出时长时，提前把下一首起在另一条通道上 */
+  maybeCrossfadeAtEnd();
 });
-audio.addEventListener("loadedmetadata", () => {
+bindActive("loadedmetadata", () => {
   const s = currentSong();
   if (s && audio.duration) {
     s.duration = audio.duration;
@@ -3949,7 +4367,8 @@ audio.addEventListener("loadedmetadata", () => {
   }
 });
 /* 播放真正开始后再补一次续播：个别容器在 loadedmetadata 阶段还寻址不了 */
-audio.addEventListener("playing", () => {
+bindActive("playing", () => {
+  startPendingFadeIn();
   if (rememberPos() && pendingSeek > 3 && audio.currentTime < 1 && audio.duration > pendingSeek + 5) {
     try {
       audio.currentTime = pendingSeek;
@@ -3958,22 +4377,29 @@ audio.addEventListener("playing", () => {
     }
   }
   if (audio.currentTime >= Math.max(1, pendingSeek - 1)) pendingSeek = 0;
-});audio.addEventListener("play", () => {
+});
+bindActive("play", () => {
+  /* 叠音切歌的新通道一开播就开始从 0 渐强（play 事件比 playing 早、且必定触发） */
+  startPendingFadeIn();
   renderNow();
   void startViz();
 });
-audio.addEventListener("pause", () => {
+bindActive("pause", () => {
+  /* 暂停 / 停止时，如果另一条通道还在淡出，立刻停掉它 —— 别暂停了还在响 */
+  settleCrossfade();
   /* 暂停时同样不往这一首上写位置，只更新那一条全局播放头 */
   savePlayhead();
   renderNow();
 });
-audio.addEventListener("ended", () => {
+bindActive("ended", () => {
   if (!songs.length) return;
   if (mode === "single") {
     audio.currentTime = 0;
     audio.play().catch(() => {});
     return;
   }
+  /* 自然播完却没走成叠音（下一首加载失败 / 曲目太短）时，先把残余的淡出通道收干净 */
+  settleCrossfade();
   playNext();
 });
 const fmt = (s: number) => {
@@ -4085,12 +4511,22 @@ function markRestored(on: boolean) {
 }
 
 /* ---------- 深色主题（整机，不只是播放条） ---------- */
+/* 主题切换的系统侧同步：标题栏三键配色（主进程固定表）+ 广播 rhine-theme 给 main.ts 的三维场景 */
+function syncSystemTheme(dark: boolean) {
+  try {
+    desktop?.setTitlebarTheme?.(dark);
+  } catch {
+    /* ignore */
+  }
+  window.dispatchEvent(new CustomEvent("rhine-theme", { detail: { dark } }));
+}
 export function toggleNight(force?: boolean) {
   const dark =
     force === undefined ? !document.body.classList.contains("theme-dark") : force;
-  document.body.classList.toggle("theme-dark", dark);
+  const body = document.body;
+  body.classList.toggle("theme-dark", dark);
   // 播放条 / 播放列表的暗色令牌挂在同一个类上（见 style.css），保证整机一致
-  document.body.classList.toggle("rhine-night", dark);
+  body.classList.toggle("rhine-night", dark);
   try {
     localStorage.setItem("rhine-night", dark ? "1" : "0");
   } catch {
@@ -4100,6 +4536,9 @@ export function toggleNight(force?: boolean) {
   /* 深浅一切换，强调色的"底色"就变了（浅色底要深一点才压得住，深色底要亮一点才跳出来），
      所以让封面配色按新的底色重算一次。 */
   refreshCoverAccent();
+  /* 标题栏三键配色跟随主题（主进程按固定表切，见 app/main.js），
+     并广播给 main.ts 让三维档案场景一起换灯 / 换材质。 */
+  syncSystemTheme(dark);
 }
 
 /* ================= 封面主色驱动的强调色（"跟随封面"） =================
@@ -4256,6 +4695,250 @@ export function refreshCoverAccent(force = false) {
   img.src = src;
 }
 
+/* ================= 桌面迷你小窗桥接（主窗口这一侧） =================
+   小窗本体是独立 BrowserWindow（见 app/main.js / app-rhine/mini.html），状态源在这里：
+     · stepMiniLyric：给小窗单独维护一套歌词游标 —— 详情区那套按"正在看的歌"走（detailSong），
+       小窗必须按"正在播的歌"走（currentSong），两者不能共用；
+     · pushMiniState：曲目 / 播放态 / 当前歌词行 / 译文 / 深浅主题 变了就把精简快照
+       经主进程转发给小窗（快照不变不重发）；
+     · 频谱：只在 小窗打开 && 当前歌没有歌词 && 正在播放 时，把主可视化的实时柱高
+       （spectrum.levels / miniBars，同一套 SelfMusic 引擎算法）峰值下采样成 64 根
+       （~30fps）发 mini-viz；有歌词 / 暂停 / 关窗立刻停表，不空耗性能；
+     · 小窗按钮发回的 mini-control 在这里转成 上一首 / 播放暂停 / 下一首。 */
+interface MiniStateSnapshot {
+  title: string;
+  artist: string;
+  playing: boolean;
+  hasLyrics: boolean;
+  lyric: string;
+  trans: string;
+  lyricSeq: number;
+  dark: boolean;
+}
+let miniOpen = false;
+let miniLocked = true;
+let miniHotkeyOk = true;
+let miniHotkeyLabel = "Ctrl+Alt+L";
+let miniStateSig = "";
+let miniHasLyrics = false;
+let miniLyricTxt = "";
+let miniLyricTrans = "";
+let miniLyricSeq = 0;
+let miniLyricCursor = 0;
+let miniLyricId = "";
+let miniVizTimer: number | null = null;
+let miniVizFreq: Uint8Array<ArrayBuffer> | null = null;
+const MINI_VIZ_BARS = 64;
+
+function buildMiniState(): MiniStateSnapshot {
+  const s = currentSong();
+  return {
+    title: s ? s.title : "",
+    artist: s ? s.artist : "",
+    playing: !audio.paused,
+    hasLyrics: miniHasLyrics,
+    lyric: miniHasLyrics ? miniLyricTxt : "",
+    trans: miniHasLyrics ? miniLyricTrans : "",
+    lyricSeq: miniLyricSeq,
+    dark: document.body.classList.contains("theme-dark"),
+  };
+}
+
+function pushMiniState(force = false) {
+  syncMiniViz();
+  if (!miniOpen || !desktop?.mini?.pushState) return;
+  const st = buildMiniState();
+  const sig = JSON.stringify(st);
+  if (!force && sig === miniStateSig) return;
+  miniStateSig = sig;
+  try {
+    desktop.mini.pushState(st);
+  } catch {
+    /* 主进程不在 / 窗口正在关：下一次状态变化再推 */
+  }
+}
+
+/** 小窗专用歌词游标：跟着正在播放的那一首走 */
+function stepMiniLyric() {
+  const s = currentSong();
+  const lines = lrcLines(s);
+  const id = s ? s.id : "";
+  if (id !== miniLyricId) {
+    miniLyricId = id;
+    miniLyricCursor = 0;
+    miniHasLyrics = lines.length > 0;
+    miniLyricTxt = "";
+    miniLyricTrans = "";
+    miniLyricSeq++;
+    if (lines.length) {
+      const cur0 = s && s.id === loadedId ? audio.currentTime || 0 : 0;
+      while (miniLyricCursor + 1 < lines.length && lines[miniLyricCursor + 1].t <= cur0) miniLyricCursor++;
+      const ln = lines[miniLyricCursor];
+      miniLyricTxt = ln.txt;
+      miniLyricTrans = lyricTrans ? ln.trans || "" : "";
+    }
+    pushMiniState();
+    return;
+  }
+  if (!lines.length) {
+    if (miniHasLyrics || miniLyricTxt || miniLyricTrans) {
+      miniHasLyrics = false;
+      miniLyricTxt = "";
+      miniLyricTrans = "";
+      miniLyricSeq++;
+      pushMiniState();
+    }
+    return;
+  }
+  const cur = audio.currentTime || 0;
+  while (miniLyricCursor + 1 < lines.length && lines[miniLyricCursor + 1].t <= cur) miniLyricCursor++;
+  while (miniLyricCursor > 0 && lines[miniLyricCursor].t > cur) miniLyricCursor--;
+  const ln = lines[miniLyricCursor];
+  const trans = lyricTrans ? ln.trans || "" : "";
+  if (!miniHasLyrics || miniLyricTxt !== ln.txt || miniLyricTrans !== trans) {
+    miniHasLyrics = true;
+    miniLyricTxt = ln.txt;
+    miniLyricTrans = trans;
+    miniLyricSeq++;
+    pushMiniState();
+  }
+}
+
+function miniVizNeeded(): boolean {
+  return miniOpen && !miniHasLyrics && !audio.paused;
+}
+function syncMiniViz() {
+  if (miniVizNeeded()) {
+    armVizAnalysis();
+    if (miniVizTimer === null) miniVizTimer = window.setTimeout(miniVizTick, 30);
+  } else if (miniVizTimer !== null) {
+    window.clearTimeout(miniVizTimer);
+    miniVizTimer = null;
+  }
+}
+function sampleMiniViz(): number[] {
+  const N = MINI_VIZ_BARS;
+  const out = new Array<number>(N).fill(0);
+  /* 小窗频谱 = 主可视化的轻量副本：直接吃主频谱引擎喂出的 96 根柱高
+     （miniBars 与 spectrum.applyExternalBars 同源，已做完对数频段 / v17 起落 /
+     肩部平滑 / 左顶压制 / 次级峰），峰值下采样到 N 根即可，不再自己算 FFT。
+     主详情画布在跑时优先取 spectrum.levels（显示层插值后的同一份数据）；
+     主窗最小化 / 重画停了以后 curBars 不再推进（advance 在 render 里），
+     这时退回同一份引擎输出的 miniBars，保证小窗不会读到冻结值。 */
+  const src = spectrum && vizRaf && spectrum.levels.length ? spectrum.levels : miniBars;
+  if (src && src.length) {
+    const step = src.length / N;
+    let peak = 0;
+    for (let i = 0; i < N; i++) {
+      const a = Math.floor(i * step);
+      const b = Math.max(a + 1, Math.min(src.length, Math.floor((i + 1) * step)));
+      let v = 0;
+      for (let k = a; k < b; k++) if (src[k] > v) v = src[k];
+      const c = Math.max(0, Math.min(1, v));
+      out[i] = Math.round(c * 1000) / 1000;
+      if (c > peak) peak = c;
+    }
+    if (peak > 0) return out;
+    out.fill(0);
+  }
+  /* 兜底：主可视化数据源还没有任何有效值（长度 0 或全 0，例如 PCM 解码等待中）时，
+     退回 analyser 原始对数 64 段取样，至少让小窗跟着声音动起来 */
+  const an = analyserNode;
+  if (an) {
+    if (!miniVizFreq || miniVizFreq.length !== an.frequencyBinCount) {
+      miniVizFreq = new Uint8Array(an.frequencyBinCount);
+    }
+    an.getByteFrequencyData(miniVizFreq);
+    const bins = an.frequencyBinCount;
+    if (bins < 1) return out;
+    const nyquist = (actx ? actx.sampleRate : 48000) / 2;
+    const f0 = 35;
+    const f1 = Math.min(14000, nyquist);
+    for (let i = 0; i < N; i++) {
+      const lo = f0 * Math.pow(f1 / f0, i / N);
+      const hi = f0 * Math.pow(f1 / f0, (i + 1) / N);
+      const b0 = Math.max(0, Math.min(bins - 1, Math.floor((lo / nyquist) * bins)));
+      const b1 = Math.max(b0 + 1, Math.min(bins, Math.ceil((hi / nyquist) * bins)));
+      let v = 0;
+      for (let b = b0; b < b1; b++) if (miniVizFreq[b] > v) v = miniVizFreq[b];
+      // 轻微均衡：低频略饱满、高频略收一点，避免最右几根总贴地
+      const n = Math.pow(v / 255, 0.85) * (0.82 + 0.18 * (1 - i / N));
+      out[i] = Math.round(Math.max(0, Math.min(1, n)) * 1000) / 1000;
+    }
+    return out;
+  }
+  return out;
+}
+function miniVizTick() {
+  miniVizTimer = null;
+  if (!miniVizNeeded()) return;
+  /* 主窗最小化 / 隐藏时 rAF 停了，但小窗还看着频谱：确保分析循环挂着 */
+  armVizAnalysis();
+  try {
+    desktop?.mini?.pushViz?.(sampleMiniViz());
+  } catch {
+    /* ignore */
+  }
+  miniVizTimer = window.setTimeout(miniVizTick, 33);
+}
+
+/** 播放条 #p-mini 的激活 / 锁定指示与提示文案 */
+function paintMiniButton() {
+  const btn = document.querySelector<HTMLButtonElement>("#p-mini");
+  if (!btn) return;
+  btn.classList.toggle("lit", miniOpen);
+  btn.classList.toggle("locked", miniOpen && miniLocked);
+  btn.setAttribute("aria-pressed", miniOpen ? "true" : "false");
+  if (!miniOpen) btn.title = "打开桌面小窗（歌词 / 频谱悬浮窗）";
+  else if (miniLocked)
+    btn.title = miniHotkeyOk
+      ? `桌面小窗已开启 · 已锁定防误触（右键解锁 / ${miniHotkeyLabel}）`
+      : "桌面小窗已开启 · 已锁定防误触（右键解锁；全局快捷键未注册成功）";
+  else btn.title = "桌面小窗已开启 · 未锁定（点击关闭，右键重新锁定）";
+}
+
+let miniBridgeInited = false;
+function initMiniBridge() {
+  paintMiniButton();
+  const m = desktop?.mini;
+  if (!m || miniBridgeInited) return;
+  miniBridgeInited = true;
+  m.onWindowState?.((st: any) => {
+    const open = !!(st && st.open);
+    const hk = st && st.hotkey;
+    miniHotkeyOk = !hk || hk.primary === true || hk.fallback === true;
+    if (hk) {
+      miniHotkeyLabel = hk.primary === true
+        ? hk.key || "Ctrl+Alt+L"
+        : hk.fallback === true
+          ? hk.fallbackKey || "Alt+Shift+L"
+          : "Ctrl+Alt+L";
+    }
+    const wasOpen = miniOpen;
+    miniOpen = open;
+    miniLocked = !!(st && st.locked);
+    paintMiniButton();
+    if (open && !wasOpen) {
+      miniStateSig = "";
+      stepMiniLyric();
+      pushMiniState(true);
+    } else {
+      syncMiniViz();
+    }
+  });
+  m.onControl?.((p: any) => {
+    const action = p && p.action;
+    if (action === "prev") playPrev();
+    else if (action === "next") playNext();
+    else if (action === "toggle") togglePlay();
+  });
+  window.addEventListener("rhine-theme", () => pushMiniState());
+  window.addEventListener("rhine-lyrics", () => {
+    stepMiniLyric();
+    pushMiniState();
+  });
+}
+
 /* ---------- 初始化 ---------- */
 export async function initPlayer() {
   try {
@@ -4271,6 +4954,10 @@ export async function initPlayer() {
   } catch {
     /* ignore */
   }
+  /* 启动时就是夜间：标题栏三键立刻换深色。三维场景此刻还没创建（main.ts 要等
+     initPlayer 返回后才 new ArchiveScene），那边建完会按 body 的 theme-dark 类补一次同步，
+     rhine-theme 广播留给已挂载的监听者。 */
+  syncSystemTheme(document.body.classList.contains("theme-dark"));
   /* 封面强调色偏好：默认开（"跟随封面"是这个界面的主要观感卖点），
      用户可以关掉 —— 关一次就记住。 */
   try {

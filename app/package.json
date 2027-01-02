@@ -1,13 +1,13 @@
 {
-  "name": "music-player",
+  "name": "rhinemeow-player",
   "version": "3.0.0",
-  "description": "Windows 本地桌面音乐播放器 · 莱茵生命风格 3D 磁带终端、B 站缓存导入与 NCM 解密",
+  "description": "RhineMeow播放器 · Windows 本地桌面音乐播放器 · 莱茵生命风格 3D 磁带终端、B 站缓存导入与 NCM 解密",
   "main": "main.js",
   "license": "MIT",
   "private": true,
   "author": "Konom1Hasu",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Konom1Hasu/Music-Player-WIth-Visualization.git"
+    "url": "https://github.com/Konom1Hasu/RhineMeow-Player.git"
   }
 }

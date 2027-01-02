@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2025 音乐播放器 contributors
+Copyright (c) 2025 RhineMeow播放器 contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -34,6 +34,13 @@ Third-party components bundled with or used by this project:
 原作者为 LBEILC（GitHub: https://github.com/LBEILC ，B 站: @路北路陈），
 该项目以 MIT 协议发布：https://github.com/LBEILC/RhineLabUI
 上述内容在本仓库中同样以 MIT 条款提供，著作权归原作者所有。
+
+本项目的深色「月影（Moonlight Shadow）」配色、三维夜间灯光与盒体材质参数思路
+参考了 Rhine-Music-Demo 的 night 主题实现，
+著作权人为 LBEILC 与 RonaldDeng（GitHub: https://github.com/RonaldDeng/Rhine-Music-Demo ），
+该项目以 MIT 协议发布：https://github.com/RonaldDeng/Rhine-Music-Demo
+遵循该项目的 NOTICE 声明：其仓库内非代码类的《明日方舟》/莱茵生命相关音画资产
+不在 MIT 授权范围内，本仓库不将其纳入 MIT 授权。
 
 界面内嵌 MiSans 字体，版权归小米科技有限责任公司所有，
 按字体自身许可原样内嵌，许可原文见 app-rhine/public/fonts/MiSans-license.pdf 。

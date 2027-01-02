@@ -40,6 +40,20 @@ body {
   margin: 0;
   overflow: hidden;
 }
+/* 融顶窗口的隐形拖拽条：盖住窗口最上方 32px（与 main.js 的 titleBarOverlay.height 一致），
+   整条可拖动窗口 / 双击最大化；透明不挡任何视觉，右上角三键由系统画在它之上。
+   画面上的按钮统一标 no-drag（见下方 button/input 规则），不会被拖拽区吞掉点击。 */
+#window-drag-strip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 32px;
+  z-index: 60;
+  -webkit-app-region: drag;
+  app-region: drag;
+  user-select: none;
+}
 button,
 input {
   font: inherit;
@@ -50,6 +64,15 @@ button {
   background: none;
   cursor: pointer;
   padding: 0;
+}
+button,
+input,
+select,
+textarea,
+a,
+[role="button"] {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 button:focus-visible,
 input:focus-visible {
@@ -1148,24 +1171,24 @@ button {
 /* 深色主题下编辑表单的反色 */
 body.theme-dark .edit-cover-box,
 body.rhine-night .edit-cover-box {
-  background: #30362a;
-  border-color: #4b4a3b;
+  background: #162234;
+  border-color: rgba(208, 226, 243, 0.2);
 }
 body.theme-dark .edit-cover-box:hover,
 body.rhine-night .edit-cover-box:hover,
 body.theme-dark .edit-cover-box.drop,
 body.rhine-night .edit-cover-box.drop {
-  border-color: #c08b52;
-  background: #3a4132;
+  border-color: #d9ad7d;
+  background: #1e2f47;
 }
 body.theme-dark .edit-field input,
 body.rhine-night .edit-field input {
-  color: #f0eee5;
-  border-bottom-color: #4b4a3b;
+  color: #e9eef2;
+  border-bottom-color: rgba(208, 226, 243, 0.2);
 }
 body.theme-dark .edit-field input:focus,
 body.rhine-night .edit-field input:focus {
-  border-bottom-color: #c08b52;
+  border-bottom-color: #d9ad7d;
 }
 body.theme-dark .edit-field > span,
 body.rhine-night .edit-field > span,
@@ -1173,27 +1196,27 @@ body.theme-dark .edit-note,
 body.rhine-night .edit-note,
 body.theme-dark .edit-hint > span,
 body.rhine-night .edit-hint > span {
-  color: #9a9487;
+  color: #9caabd;
 }
 body.theme-dark .edit-mini,
 body.rhine-night .edit-mini {
-  border-color: #4b4a3b;
-  color: #bcbfb1;
+  border-color: rgba(208, 226, 243, 0.2);
+  color: #9caabd;
 }
 body.theme-dark .edit-mini:hover:not(:disabled),
 body.rhine-night .edit-mini:hover:not(:disabled) {
-  background: #e8e5e1;
-  border-color: #e8e5e1;
-  color: #1d1f1a;
+  background: rgba(217, 173, 125, 0.2);
+  border-color: rgba(217, 173, 125, 0.6);
+  color: #f0e6d8;
 }
 body.theme-dark .edit-status,
 body.rhine-night .edit-status {
-  color: #a8b184;
-  border-left-color: #c08b52;
+  color: #9cc4e4;
+  border-left-color: #d9ad7d;
 }
 body.theme-dark .edit-status[data-kind="warn"],
 body.rhine-night .edit-status[data-kind="warn"] {
-  color: #d0a06a;
+  color: #d9ad7d;
 }
 .modal-backdrop {
   position: absolute;
@@ -1529,6 +1552,28 @@ body.rhine-night .edit-status[data-kind="warn"] {
 .settings-list .audio-volume input { position: static; width: 100%; min-width: 60px; height: 22px; opacity: 1; accent-color: #565c46; }
 .audio-volume output { min-width: 36px; text-align: right; font-size: 10px; font-variant-numeric: tabular-nums; }
 .audio-volume input:focus-visible { outline: 2px solid #a67d48; outline-offset: 4px; }
+/* 切歌淡入淡出时长滑块：.settings-list input 默认是透明复选框（覆盖整行的开关），
+   范围滑块得单独放回文档流里才看得见、拖得动。 */
+.settings-list .crossfade-row { gap: 14px; }
+.settings-list .crossfade-row input[type="range"] {
+  position: static;
+  opacity: 1;
+  width: 150px;
+  height: 22px;
+  cursor: pointer;
+  accent-color: #565c46;
+}
+.settings-list .crossfade-row input[type="range"]:disabled { opacity: 0.35; cursor: default; }
+.settings-list .crossfade-row input[type="range"]:focus-visible { outline: 2px solid #a67d48; outline-offset: 4px; }
+.settings-list .crossfade-row output {
+  min-width: 44px;
+  text-align: right;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: #565c46;
+}
+body.theme-dark .settings-list .crossfade-row input[type="range"] { accent-color: #d9ad7d; }
+body.theme-dark .settings-list .crossfade-row output { color: #d9ad7d; }
 .settings-list label {
   display: flex;
   align-items: center;
@@ -1651,8 +1696,9 @@ body.rhine-night .edit-status[data-kind="warn"] {
   bottom: 85px;
   transform: translate(-50%, 15px);
   padding: 15px 27px;
-  background: #30362a;
-  color: #f1efdf;
+  /* 深浅两套主题共用同一块深浮层：跟「月影」体系走深海蓝灰，不再用发绿的暗色 */
+  background: #162234;
+  color: #e9eef2;
   font-size: 14px;
   opacity: 0;
   pointer-events: none;
@@ -1854,8 +1900,13 @@ body.rhine-night .edit-status[data-kind="warn"] {
 .archive-atmosphere {
   background: none;
 }
+.archive-atmosphere-night {
+  background: none;
+}
 .archive-atmosphere::before,
-.archive-atmosphere::after {
+.archive-atmosphere::after,
+.archive-atmosphere-night::before,
+.archive-atmosphere-night::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -1875,6 +1926,59 @@ body.rhine-night .edit-status[data-kind="warn"] {
     rgba(232, 229, 225, 0.92) 68%,
     #e8e5e1 100%
   );
+}
+/* 夜间「月影」双层暗角单独放在 .archive-atmosphere-night 这一层上（深色主题下直接显形，
+   不做主题切换过渡）：四周压暗、把视线聚到中间那排磁带（rgba(5,13,25,…) 冷墨蓝）；
+   右侧横向暗角从 22% 开始缓慢加深，把中间偏右的 TRACK NUMBER / NOW SELECTED /
+   元数据文字也罩进暗部，避免压在亮磁带上被吃掉。
+   所有渐变都用多段中间停靠点平滑收尾（尤其是横向那条 65%→100% 之间不再硬跳）。 */
+.archive-atmosphere-night::before,
+.archive-atmosphere-night::after {
+  opacity: 0;
+}
+.archive-atmosphere-night::before {
+  background:
+    radial-gradient(
+      ellipse at 42% 47%,
+      rgba(5, 13, 25, 0) 22%,
+      rgba(5, 13, 25, 0.1) 40%,
+      rgba(5, 13, 25, 0.22) 56%,
+      rgba(5, 13, 25, 0.36) 71%,
+      rgba(5, 13, 25, 0.55) 86%,
+      rgba(5, 13, 25, 0.76) 100%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(5, 13, 25, 0.58) 0%,
+      rgba(5, 13, 25, 0.34) 14%,
+      rgba(5, 13, 25, 0.12) 30%,
+      rgba(5, 13, 25, 0.02) 44%,
+      rgba(5, 13, 25, 0) 48%,
+      rgba(5, 13, 25, 0.08) 66%,
+      rgba(5, 13, 25, 0.28) 84%,
+      rgba(5, 13, 25, 0.55) 100%
+    );
+}
+.archive-atmosphere-night::after {
+  background: linear-gradient(
+    90deg,
+    rgba(5, 13, 25, 0) 18%,
+    rgba(5, 13, 25, 0.08) 28%,
+    rgba(5, 13, 25, 0.2) 38%,
+    rgba(5, 13, 25, 0.36) 48%,
+    rgba(5, 13, 25, 0.52) 58%,
+    rgba(5, 13, 25, 0.68) 68%,
+    rgba(5, 13, 25, 0.8) 78%,
+    rgba(7, 16, 28, 0.9) 88%,
+    #08121f 96%,
+    #08121f 100%
+  );
+}
+body.theme-dark .archive-atmosphere-night::before {
+  opacity: calc(1 - var(--detail-shade, 0));
+}
+body.theme-dark .archive-atmosphere-night::after {
+  opacity: var(--detail-shade, 0);
 }
 @keyframes orbit {
   to {
@@ -2416,19 +2520,59 @@ body.cover-accent #player-playlist .p-row.active {
 }
 body.rhine-night #player-bar,
 body.rhine-night #player-playlist {
-  --p-panel: rgba(37, 40, 32, 0.95);
-  --p-field: #30362a;
-  --p-hair: #4b4a3b;
-  --p-hair-soft: #565b4a;
-  --p-ink: #f0eee5;
-  --p-body: #bcbfb1;
-  --p-muted: #9a9487;
-  --p-faint: #8b8f75;
-  --p-strong: #e8e5e1;
-  --p-strong-ink: #1d1f1a;
-  --p-accent: #c08b52;
-  --p-olive: #6f7757;
-  --p-fill: #3d4433;
+  /* 「月影」深海蓝：底 #08121f / 浮层 rgba(17,27,42,0.95) / 卡片 #162234；
+     文字三档 #e9eef2 · #9caabd · #6f8096；分割线 rgba(208,226,243,0.2 / 0.12)；
+     强调色月光金 #d9ad7d（开「跟随封面」时由 cover-accent 的内联变量覆盖）。
+     面板底色压成更柔和的 rgba(13,22,36,0.92) 配 1px 冷蓝描边，与压深后的 3D 夜景融在一起。 */
+  --p-panel: rgba(13, 22, 36, 0.92);
+  --p-field: #162234;
+  --p-hair: rgba(208, 226, 243, 0.2);
+  --p-hair-soft: rgba(208, 226, 243, 0.12);
+  --p-ink: #e9eef2;
+  --p-body: #9caabd;
+  --p-muted: #8091a7;
+  --p-faint: #6f8096;
+  --p-strong: #e9eef2;
+  --p-strong-ink: #0b1624;
+  --p-accent: #d9ad7d;
+  --p-olive: #7d93ad;
+  --p-fill: #1d2d44;
+  border-color: rgba(208, 226, 243, 0.14);
+}
+/* 播放条 / 播放列表的夜间底色：多段深海蓝渐变（上沿略亮、下沿沉下去），
+   顶部一线月光金高光 + 柔和外阴影，避免整块平涂玻璃和硬边。
+   注意这里只改渐变底色和描边/阴影，不给它们加 backdrop-filter（背后是持续动画的三维场景）。 */
+body.rhine-night #player-bar {
+  background: linear-gradient(
+    180deg,
+    rgba(20, 34, 53, 0.94) 0%,
+    rgba(15, 26, 42, 0.93) 34%,
+    rgba(13, 22, 36, 0.92) 62%,
+    rgba(8, 17, 30, 0.95) 100%
+  );
+  border-top-color: rgba(217, 173, 125, 0.22);
+  box-shadow:
+    inset 0 1px 0 rgba(217, 173, 125, 0.16),
+    0 -8px 24px rgba(4, 10, 19, 0.32);
+}
+body.rhine-night #player-playlist {
+  background: linear-gradient(
+    180deg,
+    rgba(19, 32, 50, 0.95) 0%,
+    rgba(14, 25, 40, 0.93) 40%,
+    rgba(9, 18, 31, 0.96) 100%
+  );
+  border-color: rgba(217, 173, 125, 0.2);
+  box-shadow:
+    inset 0 1px 0 rgba(217, 173, 125, 0.14),
+    0 18px 40px rgba(3, 8, 16, 0.45);
+}
+body.rhine-night .p-head {
+  background: linear-gradient(
+    180deg,
+    rgba(19, 32, 50, 0.97) 0%,
+    rgba(13, 22, 36, 0.94) 100%
+  );
 }
 
 #player-bar {
@@ -2543,6 +2687,26 @@ body.rhine-night #player-playlist {
 #player-bar button.lit {
   color: var(--p-accent);
   border-color: var(--p-accent);
+}
+/* 桌面小窗开关（#p-mini）：开着 = .lit 高亮；小窗锁定中 = 右上角一颗月光金小点，
+   右键切换锁定（锁定中右键解锁 / 未锁定右键重新锁定），提示文案写在 title 里 */
+#player-bar button#p-mini {
+  position: relative;
+}
+#player-bar button#p-mini.locked::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #d9ad7d;
+  box-shadow: 0 0 6px rgba(217, 173, 125, 0.85);
+  pointer-events: none;
+}
+body.theme-dark #player-bar button#p-mini.locked::after {
+  background: #e7c08e;
 }
 .p-sep {
   width: 1px;
@@ -2726,8 +2890,8 @@ body.rhine-night #player-playlist {
   background: #f2efe8;
 }
 body.rhine-night .p-head .p-sort option {
-  color: #eeeee6;
-  background: #22261d;
+  color: #e9eef2;
+  background: #162234;
 }
 /* 表头 + 搜索框一起吸顶；重画只碰 #p-rows，所以搜索框不会丢焦点 */
 .p-sticky {
@@ -2780,7 +2944,7 @@ body.rhine-night .p-head .p-sort option {
   flex: none;
 }
 body.rhine-night .p-search-row input {
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(208, 226, 243, 0.06);
 }
 .p-row {
   display: flex;
@@ -3194,7 +3358,7 @@ body.rhine-night .p-search-row input {
   font-weight: 600;
 }
 body.rhine-night .song-lyric-line.on {
-  color: #f0eee5;
+  color: #e9eef2;
 }
 /* 单行字幕带译文时：原文一行超长省略，译文在下面一行小字展示 */
 .song-lyric-line .song-lyric-orig {
@@ -3215,7 +3379,7 @@ body.rhine-night .song-lyric-line.on {
   text-overflow: ellipsis;
 }
 body.rhine-night .song-lyric-line .song-lyric-trans {
-  color: #9a9487;
+  color: #9caabd;
 }
 
 /* ============================================================
@@ -3223,24 +3387,151 @@ body.rhine-night .song-lyric-line .song-lyric-trans {
    终端自己的样式表里颜色是写死的，所以这里按"面"逐类覆盖：
    背景 / 面板 / 细线 / 文字三档 / 强调色，以及三维场景的氛围层。
    播放条与播放列表读的是 --p-* 令牌，跟着 body.rhine-night 一起切（player.ts 里同一个开关）。
+   「月影」深海蓝体系：页面底 #08121f、卡片/表面 #162234、浮层 rgba(17,27,42,0.95)、
+   毛玻璃 rgba(16,28,45,0.72)（prefers-reduced-transparency 下退成 0.98 实底）；
+   主文字 #e9eef2 / 次级 #9caabd / 弱 #6f8096；
+   分割线 rgba(208,226,243,0.2) / 柔线 rgba(208,226,243,0.12)；月光金 #d9ad7d。
    ============================================================ */
+/* 页面底也做成多段渐变：中心略亮（#162234 → #101c2d）向四周沉到 #08121f / #060e1a，
+   不再是一整块平涂的深海蓝。 */
 body.theme-dark #viewport,
-body.theme-dark #stage,
-body.theme-dark .archive-atmosphere {
-  background: #171a15;
+body.theme-dark #stage {
+  background:
+    radial-gradient(
+      ellipse at 42% 46%,
+      rgba(22, 34, 52, 0.85) 0%,
+      rgba(16, 28, 45, 0.45) 34%,
+      rgba(8, 18, 31, 0) 68%
+    ),
+    linear-gradient(
+      155deg,
+      #0c1a2e 0%,
+      #0a1626 28%,
+      #08121f 52%,
+      #070f1a 76%,
+      #060e1a 100%
+    );
 }
-/* ★ 开屏流程**不跟随深色主题**：它复刻的是参考片里的固定帧（浅底 + 深色字/线），
-   所有 ink 都是写死的深色。以前这里把 .boot-background 单独改成深色渐变，
-   于是深色主题下变成"深色字画在深色底上" —— 动画其实在跑，但整屏就是一块黑，
-   要等 26.92 秒（原片时间轴）才被白色扫掉，用户看到的正是"黑块要很久很久才会被擦掉"。
-   深色主题从档案界面开始生效，开屏这一段保持原片配色。 */
+/* ★ 氛围层本身必须透明：它在 DOM 里排在 #three-scene 之后、盖在画布上方。
+   以前这里跟着页面一起刷成实底（旧值 #171a15），特异度压过 .archive-atmosphere{background:none}，
+   结果夜间把整个三维场景整块遮住。夜间只让下面的 ::before/::after 暗角负责氛围。 */
+body.theme-dark .archive-atmosphere {
+  background: none;
+}
+/* 夜间暗角的渐变本体移到了上面的 .archive-atmosphere-night，
+   这里只把白天的两层暗角隐藏掉（主题切换是即时的，不做淡入淡出）。 */
+body.theme-dark .archive-atmosphere::before,
+body.theme-dark .archive-atmosphere::after {
+  opacity: 0;
+}
+/* ---------- 深色主题下的开屏（#boot / #loading）：「月影」整套适配 ----------
+   开屏写死了一堆深墨 ink（#080a08 / #171713 / #66645f），以前这里只能保持浅底，
+   否则深字画在深底上整屏发黑。现在把开屏也切成深海蓝：底渐变、ink 提亮到
+   亮冷白 #e9eef2 / 柔灰蓝 #9caabd / 月光金 #d9ad7d，擦除幕布 .boot-white 用深海蓝，
+   保证启动动画每个阶段都清晰可见、收尾不闪白屏。 */
 body.theme-dark .boot-background {
   background: radial-gradient(
-    ellipse at 51% 48%,
-    #e7e7e1 0%,
-    #e3e1dc 76%,
-    #e4dfdb 100%
+    ellipse at 51% 46%,
+    #101c2d 0%,
+    #0c1a2e 26%,
+    #0a1626 48%,
+    #08121f 72%,
+    #050b14 100%
   );
+}
+/* 开屏背景那两道大弧线原本是白色 9% 不透明度，深底上略提一点才看得见 */
+body.theme-dark .boot-background svg {
+  opacity: 0.14;
+}
+/* 品牌标志（#boot 里两处 logo）：描边走 currentColor，文字要单独给 fill（SVG 属性默认黑） */
+body.theme-dark .boot-logo,
+body.theme-dark .welcome-logo {
+  color: #e9eef2;
+}
+body.theme-dark .boot-logo svg text,
+body.theme-dark .welcome-logo svg text {
+  fill: #e9eef2;
+}
+body.theme-dark .access-text,
+body.theme-dark .scan > span {
+  color: #e9eef2;
+}
+body.theme-dark .auth-status {
+  color: #9caabd;
+}
+body.theme-dark .skip {
+  color: #e9eef2;
+}
+body.theme-dark .cinema-caption {
+  color: #e9eef2;
+  text-shadow: 0 1px 5px rgba(0, 0, 0, 0.65);
+}
+/* 开屏扫描环（#boot .scan 的 SVG）：原图线是 #080a08 深墨，
+   深色底上换成柔灰蓝 / 亮冷白，节点用月光金。CSS 的 stroke/fill 会盖过 SVG 属性。 */
+body.theme-dark .scan svg g {
+  stroke: #9caabd;
+}
+body.theme-dark .scan svg g path[stroke="#fff"] {
+  stroke: #e9eef2;
+}
+body.theme-dark .scan .orbit-dot {
+  fill: #d9ad7d;
+}
+body.theme-dark .scan .scan-core,
+body.theme-dark .scan .satellite-dot {
+  fill: #e9eef2;
+}
+body.theme-dark .scan svg circle:not([class])[fill="#080a08"] {
+  fill: #9caabd;
+}
+body.theme-dark .scan svg circle:not([class])[fill="#fff"] {
+  fill: #e9eef2;
+}
+/* WELCOME 面板：原来是深墨底 + 深字（靠反白幕布遮罩做动画），深色下换成
+   更深的墨蓝底 + 冷白字，高亮块用月光金反白。 */
+body.theme-dark .welcome-panel {
+  background: #03080f;
+}
+body.theme-dark .welcome-company strong {
+  color: #e9eef2;
+}
+body.theme-dark .welcome-company .welcome-highlight {
+  background: #d9ad7d;
+  color: #08121f;
+}
+body.theme-dark .welcome-database {
+  color: #9caabd;
+}
+/* 擦除幕布：浅色主题是白场扫过；深色主题换成深海蓝，别在开屏结束时闪一下白屏。 */
+body.theme-dark .boot-white {
+  background: linear-gradient(180deg, #0c1a2e 0%, #08121f 55%, #050b14 100%);
+}
+/* 开屏之前的加载遮罩（#loading）也一起变深，避免启动瞬间闪浅底。 */
+body.theme-dark .loading {
+  background: radial-gradient(
+    ellipse at 50% 46%,
+    #101c2d 0%,
+    #08121f 62%,
+    #050b14 100%
+  );
+}
+body.theme-dark .loading-mark {
+  color: #e9eef2;
+}
+body.theme-dark .loading-mark svg text {
+  fill: #e9eef2;
+}
+body.theme-dark .loading > span {
+  color: #9caabd;
+}
+body.theme-dark .loading > i {
+  background: rgba(208, 226, 243, 0.2);
+}
+body.theme-dark .loading > i:after {
+  background: #d9ad7d;
+}
+body.theme-dark .powered i {
+  background: #9caabd;
 }
 body.theme-dark .brand,
 body.theme-dark .brand *,
@@ -3253,7 +3544,7 @@ body.theme-dark #detail-content h2,
 body.theme-dark .terminal-modal h2,
 body.theme-dark .archive-counter,
 body.theme-dark .column-navigation strong {
-  color: #f0eee5;
+  color: #e9eef2;
 }
 body.theme-dark .eyebrow,
 body.theme-dark .tiny-label,
@@ -3268,7 +3559,7 @@ body.theme-dark .detail-footnote,
 body.theme-dark .object-caption > div,
 body.theme-dark .object-caption > small,
 body.theme-dark .column-navigation > div > span {
-  color: #9a9487;
+  color: #9caabd;
 }
 body.theme-dark .file-summary,
 body.theme-dark .detail-title-cn,
@@ -3279,120 +3570,150 @@ body.theme-dark .result-row,
 body.theme-dark .settings-list,
 body.theme-dark .search-field input,
 body.theme-dark .song-lyric-line {
-  color: #bcbfb1;
+  color: #9caabd;
+}
+/* 右下角的分隔标记（如 NCM → NCM）在原样式里写死暖灰 #666257，
+   深色主题下叠在暗蓝暗角上几乎看不见，提亮到次级文字色 #9caabd。 */
+body.theme-dark .file-summary > span:last-child {
+  color: #9caabd;
 }
 /* 歌词列表在深色主题下：未唱到的是暗灰，当前行才提到最亮。
    深色下"加粗 + 放大"的对比不如浅色明显，所以额外给当前行加了左侧竖线。 */
 body.theme-dark .lyric-row {
-  color: #7c8074;
+  color: #6f8096;
 }
 body.theme-dark .lyric-row.on {
-  color: #f2f0ea;
-  border-left-color: #f2f0ea;
+  color: #e9eef2;
+  border-left-color: #e9eef2;
 }
 body.theme-dark .lyric-trans {
-  color: #787c70;
+  color: #6f8096;
 }
 body.theme-dark .lyric-row.on .lyric-trans {
-  color: #bcbfb1;
+  color: #9caabd;
 }
 body.theme-dark .song-lyric-line .song-lyric-trans {
-  color: #787c70;
+  color: #6f8096;
 }
 body.theme-dark .lyric-empty {
-  color: #7c8074;
+  color: #6f8096;
 }
 body.theme-dark .view-toggle {
-  background: #2a2d26;
-  border-color: #4a4e42;
+  background: linear-gradient(180deg, #1a2940 0%, #162234 55%, #121d2e 100%);
+  border-color: rgba(208, 226, 243, 0.2);
 }
 body.theme-dark .view-toggle button {
-  color: #9a9487;
+  color: #9caabd;
 }
 body.theme-dark .view-toggle button.on {
-  background: #eceadf;
-  color: #1d1f19;
+  background: #d9ad7d;
+  color: #0b1624;
 }
 body.theme-dark .view-toggle button:not(.on):hover {
-  color: #f0eee5;
-  background: #3a3e34;
+  color: #e9eef2;
+  background: #1e2f47;
 }
 body.theme-dark .view-trans-btn {
-  background: #2a2d26;
-  border-color: #4a4e42;
-  color: #9a9487;
+  background: linear-gradient(180deg, #1a2940 0%, #162234 55%, #121d2e 100%);
+  border-color: rgba(208, 226, 243, 0.2);
+  color: #9caabd;
 }
 body.theme-dark .view-trans-btn.on {
-  background: #eceadf;
-  border-color: #eceadf;
-  color: #1d1f19;
+  background: #d9ad7d;
+  border-color: #d9ad7d;
+  color: #0b1624;
 }
 body.theme-dark .view-trans-btn:not(.on):hover {
-  color: #f0eee5;
-  background: #3a3e34;
+  color: #e9eef2;
+  background: #1e2f47;
 }
 body.theme-dark .view-fetch-btn {
-  background: #2a2d26;
-  border-color: #4a4e42;
-  color: #9a9487;
+  background: linear-gradient(180deg, #1a2940 0%, #162234 55%, #121d2e 100%);
+  border-color: rgba(208, 226, 243, 0.2);
+  color: #9caabd;
 }
 body.theme-dark .view-fetch-btn:not(:disabled):hover {
-  color: #f0eee5;
-  background: #3a3e34;
+  color: #e9eef2;
+  background: #1e2f47;
 }
 body.theme-dark .detail-rule,
 body.theme-dark .callout-rule {
-  background: #565b4a;
+  background: rgba(208, 226, 243, 0.2);
 }
 body.theme-dark .detail-tabs,
 body.theme-dark .metadata,
 body.theme-dark .archive-counter > div,
 body.theme-dark .search-field,
 body.theme-dark .result-header {
-  border-color: #3a3d33;
+  border-color: rgba(208, 226, 243, 0.12);
 }
 body.theme-dark .terminal-modal {
-  background: rgba(28, 31, 24, 0.97);
-  border-color: #3a3d33;
-  color: #e8e5e1;
+  border-color: rgba(208, 226, 243, 0.12);
+  color: #e9eef2;
 }
 body.theme-dark .modal-backdrop {
-  background: rgba(10, 12, 8, 0.6);
+  background: rgba(4, 12, 19, 0.45);
 }
 body.theme-dark .result-row:hover,
 body.theme-dark .category-filters button.active,
 body.theme-dark .settings-list label:hover {
-  background: #262a21;
+  background: #162234;
 }
 body.theme-dark .key,
 body.theme-dark .system-nav button,
 body.theme-dark .column-navigation button,
 body.theme-dark .archive-navigation button {
-  border-color: #4b4a3b;
-  color: #cfcabf;
+  border-color: rgba(208, 226, 243, 0.2);
+  color: #9caabd;
 }
 body.theme-dark .file-ticks button:before {
-  background: #565b4a;
+  background: rgba(208, 226, 243, 0.2);
 }
 body.theme-dark .file-ticks button.selected:before,
 body.theme-dark .file-ticks button[aria-pressed="true"]:before {
-  background: #c5a974;
+  background: #d9ad7d;
 }
 body.theme-dark .read-file,
 body.theme-dark .back-button,
 body.theme-dark .export-button {
-  color: #e8e5e1;
+  color: #e9eef2;
 }
+/* 详情页的 PLAY ▶ / PAUSE ■：右侧那个 23px 实心符号原来是纯白大块，夜间改成月光金，
+   和上面的选中态按钮、编号强调色同一个色系；悬停也从旧的深棕 #947444 换成月光金。 */
+body.theme-dark .export-button > span {
+  color: #d9ad7d;
+}
+body.theme-dark .export-button:hover {
+  color: #d9ad7d;
+}
+/* 深色主题下的实心主按钮（EDIT INFO / SAVE TRACK / DISCARD 等）：原来是一整块
+   刺眼的浅灰白 #e9eef2，改成与深海蓝玻璃面板协调的暗金磨砂：低透明度月光金底 + 金边 + 暖白字。 */
 body.theme-dark .solid-button {
-  background: #e8e5e1;
-  color: #1d1f1a;
+  background: linear-gradient(
+    180deg,
+    rgba(217, 173, 125, 0.2) 0%,
+    rgba(217, 173, 125, 0.11) 52%,
+    rgba(217, 173, 125, 0.15) 100%
+  );
+  border: 1px solid rgba(217, 173, 125, 0.45);
+  box-shadow: inset 0 1px 0 rgba(240, 230, 216, 0.14);
+  color: #f0e6d8;
 }
 body.theme-dark .solid-button > span {
-  color: #5a584e;
+  color: #c8b49a;
+}
+body.theme-dark .solid-button:hover {
+  background: linear-gradient(
+    180deg,
+    rgba(217, 173, 125, 0.3) 0%,
+    rgba(217, 173, 125, 0.19) 52%,
+    rgba(217, 173, 125, 0.23) 100%
+  );
+  border-color: rgba(217, 173, 125, 0.7);
 }
 body.theme-dark .song-cover {
-  background: #2a2e24;
-  border-color: #4b4a3b;
+  background: linear-gradient(180deg, #1a2940 0%, #162234 55%, #121d2e 100%);
+  border-color: rgba(208, 226, 243, 0.2);
 }
 /* 播放列表里「下一首播放」的按钮与排队标记 */
 .p-row .p-queue {
@@ -3461,10 +3782,23 @@ body.theme-dark #detail-content.song-mode,
 body.rhine-night #detail-content.song-mode,
 body.theme-dark #detail-content.edit-mode,
 body.rhine-night #detail-content.edit-mode {
-  background: rgba(30, 34, 28, 0.62);
-  border-color: rgba(255, 255, 255, 0.1);
+  background:
+    radial-gradient(
+      ellipse at 12% -8%,
+      rgba(217, 173, 125, 0.12) 0%,
+      rgba(217, 173, 125, 0.04) 26%,
+      rgba(217, 173, 125, 0) 50%
+    ),
+    linear-gradient(
+      162deg,
+      rgba(22, 34, 52, 0.8) 0%,
+      rgba(16, 28, 45, 0.74) 40%,
+      rgba(11, 21, 35, 0.76) 72%,
+      rgba(8, 18, 31, 0.82) 100%
+    );
+  border-color: rgba(208, 226, 243, 0.2);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    inset 0 1px 0 rgba(217, 173, 125, 0.18),
     inset 0 -1px 0 rgba(0, 0, 0, 0.3),
     0 18px 48px rgba(0, 0, 0, 0.4);
 }
@@ -3483,10 +3817,22 @@ body.rhine-night #detail-content.edit-mode {
 }
 body.theme-dark .terminal-modal,
 body.rhine-night .terminal-modal {
-  background: rgba(26, 30, 24, 0.7);
-  border-color: rgba(255, 255, 255, 0.1);
+  background:
+    radial-gradient(
+      ellipse at 14% -6%,
+      rgba(217, 173, 125, 0.1) 0%,
+      rgba(217, 173, 125, 0.03) 24%,
+      rgba(217, 173, 125, 0) 48%
+    ),
+    linear-gradient(
+      162deg,
+      rgba(22, 34, 52, 0.78) 0%,
+      rgba(16, 28, 45, 0.72) 44%,
+      rgba(9, 18, 31, 0.8) 100%
+    );
+  border-color: rgba(208, 226, 243, 0.2);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    inset 0 1px 0 rgba(217, 173, 125, 0.2),
     inset 0 -1px 0 rgba(0, 0, 0, 0.32),
     0 26px 95px rgba(0, 0, 0, 0.5);
 }
@@ -3496,7 +3842,7 @@ body.rhine-night .terminal-modal {
 }
 body.theme-dark .modal-backdrop,
 body.rhine-night .modal-backdrop {
-  background: rgba(8, 10, 8, 0.42);
+  background: rgba(4, 12, 19, 0.45);
 }
 
 /* ---- 弹层内部那些"卡片式"分组（设置项区块、检索分组） ---- */
@@ -3520,7 +3866,12 @@ body.rhine-night .modal-backdrop {
   body.rhine-night #detail-content.edit-mode,
   body.theme-dark .terminal-modal,
   body.rhine-night .terminal-modal {
-    background: rgba(30, 34, 28, 0.98);
+    background: linear-gradient(
+      162deg,
+      #162234 0%,
+      #101c2d 46%,
+      #08121f 100%
+    );
   }
 }
 

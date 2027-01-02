@@ -1,8 +1,8 @@
 ﻿; ============================================================================
-;  音乐播放器 · 一键安装包（Inno Setup 6）
+;  RhineMeow播放器 · 一键安装包（Inno Setup 6）
 ;
 ;  由 scripts\build-installer.ps1 编译，也可以手动：
-;      ISCC.exe /DMyAppVersion=2.1.1 music-player.iss
+;      ISCC.exe /DMyAppVersion=2.1.1 rhinemeow-player.iss
 ;
 ;  设计要点：
 ;   · 按用户安装（PrivilegesRequired=lowest）：装进 %LOCALAPPDATA%\Programs\，
@@ -18,11 +18,11 @@
   #define MyAppVersion "0.0.0"
 #endif
 
-#define MyAppName        "音乐播放器"
+#define MyAppName        "RhineMeow播放器"
 #define MyAppPublisher   "Konom1Hasu"
-#define MyAppURL         "https://github.com/Konom1Hasu/Music-Player-WIth-Visualization"
-#define MyAppExeName     "音乐播放器.exe"
-#define MySourceDir      "..\dist\音乐播放器-win32-x64"
+#define MyAppURL         "https://github.com/Konom1Hasu/RhineMeow-Player"
+#define MyAppExeName     "RhineMeow播放器.exe"
+#define MySourceDir      "..\dist\RhineMeow播放器-win32-x64"
 
 [Setup]
 ; 固定 AppId：同一个应用的新版本会认成"升级"，装到原目录而不是并存两份。
@@ -50,13 +50,13 @@ PrivilegesRequiredOverridesAllowed=dialog
 ;     不必再让用户多点一次"我接受"（这是"双击就能装完"的一部分）
 ;   · 没有开始菜单组页面（DisableProgramGroupPage）
 ;   · 没有"准备安装"确认页（DisableReadyPage）：设置页上直接就是"安装"按钮
-;   · 保留目录页：默认 {localappdata}\Programs\音乐播放器，想换地方可以换
+;   · 保留目录页：默认 {localappdata}\Programs\RhineMeow播放器，想换地方可以换
 ;   · 桌面快捷方式在"附加任务"里，**默认勾选、可以取消**（见 [Tasks]）
 DisableReadyPage=yes
 
 ; 安装包自身
 OutputDir=..\dist\安装包
-OutputBaseFilename=音乐播放器-Setup-{#MyAppVersion}
+OutputBaseFilename=RhineMeow播放器-Setup-{#MyAppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern

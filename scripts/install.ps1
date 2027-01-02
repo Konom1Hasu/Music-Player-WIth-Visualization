@@ -1,18 +1,18 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    把「音乐播放器」安装到本机，并创建桌面 / 开始菜单快捷方式。
+    把「RhineMeow播放器」安装到本机，并创建桌面 / 开始菜单快捷方式。
 
 .DESCRIPTION
     1. 调用 build-portable.ps1 确保 dist 产物存在
-    2. 复制到 %LOCALAPPDATA%\Programs\音乐播放器
+    2. 复制到 %LOCALAPPDATA%\Programs\RhineMeow播放器
     3. 创建桌面与开始菜单快捷方式
     4. 在安装目录写入卸载脚本
 
     安装是「按用户」的，不需要管理员权限。卸载只需删除安装目录。
 
 .PARAMETER InstallDir
-    安装目录，默认 %LOCALAPPDATA%\Programs\音乐播放器。
+    安装目录，默认 %LOCALAPPDATA%\Programs\RhineMeow播放器。
 
 .PARAMETER Launch
     安装完成后立即启动程序（根目录的 安装.bat 默认就带这个参数）。
@@ -44,9 +44,9 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $Root     = Split-Path -Parent $PSScriptRoot
-$BuildDir = Join-Path $Root 'dist\音乐播放器-win32-x64'
-$ExeName  = '音乐播放器.exe'
-$AppName  = '音乐播放器'
+$BuildDir = Join-Path $Root 'dist\RhineMeow播放器-win32-x64'
+$ExeName  = 'RhineMeow播放器.exe'
+$AppName  = 'RhineMeow播放器'
 
 if (-not $InstallDir) {
     $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\$AppName"
@@ -90,20 +90,20 @@ if (Test-Path $InstallDir) {
 
     # (1) 拒绝盘符根 / UNC 根 / 明显过短的路径
     if ($trimmed -match '^[A-Za-z]:$' -or $installFull -match '^\\\\[^\\\\]+\\\\[^\\\\]+\\?$' -or $depth -lt 2 -or $trimmed.Length -lt 6) {
-        throw "安全保护：安装目录 $InstallDir 是盘符根或层级过短（至少要到 X:\Apps\音乐播放器 这种深度），已拒绝删除。请指定专属子目录（如 D:\Apps\音乐播放器）后重试。"
+        throw "安全保护：安装目录 $InstallDir 是盘符根或层级过短（至少要到 X:\Apps\RhineMeow播放器 这种深度），已拒绝删除。请指定专属子目录（如 D:\Apps\RhineMeow播放器）后重试。"
     }
     # 拒绝系统目录本身及其上层
     $systemDirs = @($env:SystemRoot, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, $env:LOCALAPPDATA, $env:APPDATA, $env:USERPROFILE) |
         Where-Object { $_ } | ForEach-Object { $_.TrimEnd([char[]]@('\', '/')) }
     foreach ($sys in $systemDirs) {
         if ($trimmed -eq $sys -or $sys.StartsWith($trimmed + '\')) {
-            throw "安全保护：安装目录 $InstallDir 是系统目录或其上层（$sys 就在里面），已拒绝删除。请指定专属子目录（如 D:\Apps\音乐播放器）后重试。"
+            throw "安全保护：安装目录 $InstallDir 是系统目录或其上层（$sys 就在里面），已拒绝删除。请指定专属子目录（如 D:\Apps\RhineMeow播放器）后重试。"
         }
     }
     # 拒绝成为本仓库的父目录（说明路径拼到项目外面上去了）
     $rootFull = ([IO.Path]::GetFullPath($Root)).TrimEnd([char[]]@('\', '/'))
     if ($rootFull.StartsWith($trimmed + '\')) {
-        throw "安全保护：安装目录 $InstallDir 是本项目目录的上层，已拒绝删除。请指定专属子目录（如 D:\Apps\音乐播放器）后重试。"
+        throw "安全保护：安装目录 $InstallDir 是本项目目录的上层，已拒绝删除。请指定专属子目录（如 D:\Apps\RhineMeow播放器）后重试。"
     }
 
     # (2) 非空目录必须"看得出是本程序装过的"才允许清空
@@ -114,7 +114,7 @@ if (Test-Path $InstallDir) {
         if (Test-Path -LiteralPath (Join-Path $installFull '卸载.bat') -PathType Leaf)          { $looksLikeOurs = $true }
         if (Test-Path -LiteralPath (Join-Path $installFull 'resources\app\package.json') -PathType Leaf) { $looksLikeOurs = $true }
         if (-not $looksLikeOurs) {
-            throw "安全保护：目标目录 $InstallDir 非空且不像本程序的旧安装目录，已拒绝删除。请指定专属子目录（如 D:\Apps\音乐播放器）或手动清空后重试。"
+            throw "安全保护：目标目录 $InstallDir 非空且不像本程序的旧安装目录，已拒绝删除。请指定专属子目录（如 D:\Apps\RhineMeow播放器）或手动清空后重试。"
         }
     }
 
@@ -131,6 +131,49 @@ Write-Ok "已安装 $($installed.Count) 个文件，共 $sizeMB MB"
 
 $targetExe = Join-Path $InstallDir $ExeName
 
+# ---------------------------------------------------------------- 2b. 清理改名前的旧安装
+# 应用从「音乐播放器」改名为 RhineMeow播放器：旧安装目录与旧快捷方式一并清掉，
+# 免得桌面上出现两个图标、旧目录白占约 250 MB。只清"看得出是我们装的"目录。
+$legacyAppName = '音乐播放器'
+$legacyExeName = '音乐播放器.exe'
+if ($AppName -ne $legacyAppName) {
+    $legacyProc = Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($legacyExeName)) -ErrorAction SilentlyContinue
+    if ($legacyProc) {
+        Write-Warn2 "检测到旧版 $legacyAppName 仍在运行，正在结束进程..."
+        $legacyProc | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 800
+    }
+    $legacyDir = Join-Path $env:LOCALAPPDATA "Programs\$legacyAppName"
+    if (Test-Path -LiteralPath $legacyDir) {
+        $legacyFull = [IO.Path]::GetFullPath($legacyDir).TrimEnd([char[]]@('\', '/'))
+        $legacyLooksOurs = (Test-Path -LiteralPath (Join-Path $legacyFull $legacyExeName) -PathType Leaf) -or
+                           (Test-Path -LiteralPath (Join-Path $legacyFull '卸载.bat') -PathType Leaf) -or
+                           (Test-Path -LiteralPath (Join-Path $legacyFull 'resources\app\package.json') -PathType Leaf)
+        if ($legacyLooksOurs) {
+            try {
+                Remove-Item -LiteralPath $legacyFull -Recurse -Force -ErrorAction Stop
+                Write-Ok "已清理旧安装目录：$legacyFull"
+            }
+            catch {
+                Write-Warn2 "旧安装目录未能清理（可手动删除）：$legacyFull；$($_.Exception.Message)"
+            }
+        }
+        else {
+            Write-Warn2 "跳过旧目录 $legacyFull ：内容不像旧版安装，未删除"
+        }
+    }
+    $legacyLinks = @(
+        (Join-Path ([Environment]::GetFolderPath('Desktop')) "$legacyAppName.lnk"),
+        (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\$legacyAppName.lnk")
+    )
+    foreach ($oldLnk in $legacyLinks) {
+        if (Test-Path -LiteralPath $oldLnk) {
+            Remove-Item -LiteralPath $oldLnk -Force -ErrorAction SilentlyContinue
+            Write-Ok "已清理旧快捷方式：$oldLnk"
+        }
+    }
+}
+
 # ---------------------------------------------------------------- 3. 卸载脚本
 Write-Step '写入卸载脚本'
 
@@ -141,11 +184,11 @@ $uninstPs1 = @'
 #Requires -Version 5.1
 $ErrorActionPreference = 'SilentlyContinue'
 $AppDir  = $PSScriptRoot
-$AppName = '音乐播放器'
-$ExeName = '音乐播放器.exe'
+$AppName = 'RhineMeow播放器'
+$ExeName = 'RhineMeow播放器.exe'
 
 Write-Host ''
-Write-Host '正在卸载 音乐播放器 ...' -ForegroundColor Cyan
+Write-Host '正在卸载 RhineMeow播放器 ...' -ForegroundColor Cyan
 
 Get-Process -Name ([IO.Path]::GetFileNameWithoutExtension($ExeName)) |
     Stop-Process -Force -ErrorAction SilentlyContinue
@@ -209,9 +252,18 @@ if (-not $NoShortcuts) {
         $lnk = $shell.CreateShortcut($lnkPath)
         $lnk.TargetPath       = $targetExe
         $lnk.WorkingDirectory = $InstallDir
-        $lnk.IconLocation     = "$targetExe,0"
-        $lnk.Description      = '音乐播放器 · 便携桌面版'
+        $iconIco = Join-Path $InstallDir 'resources\app\icon.ico'
+        $lnk.IconLocation     = if (Test-Path -LiteralPath $iconIco) { "$iconIco,0" } else { "$targetExe,0" }
+        $lnk.Description      = 'RhineMeow播放器 · 便携桌面版'
         $lnk.Save()
+        # 回读校验：写盘后重新解析一遍，目标 exe / 工作目录 / 图标任何一个对不上就当场报错，
+        # 不再出现"装完看着成功、点桌面图标却没反应"。
+        $chk = $shell.CreateShortcut($lnkPath)
+        if ($chk.TargetPath -ne $targetExe) { throw "快捷方式回读不一致：$lnkPath 的 TargetPath 是 '$($chk.TargetPath)'，应为 '$targetExe'" }
+        if (-not (Test-Path -LiteralPath $chk.TargetPath -PathType Leaf)) { throw "快捷方式目标 exe 不存在：$($chk.TargetPath)" }
+        if (-not (Test-Path -LiteralPath $chk.WorkingDirectory -PathType Container)) { throw "快捷方式工作目录不存在：$($chk.WorkingDirectory)" }
+        $iconPath = ($chk.IconLocation -replace ',\s*-?\d+\s*$', '')
+        if ($iconPath -and -not (Test-Path -LiteralPath $iconPath -PathType Leaf)) { throw "快捷方式图标文件不存在：$iconPath" }
         Write-Ok $lnkPath
     }
 

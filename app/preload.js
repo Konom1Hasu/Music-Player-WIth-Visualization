@@ -12,13 +12,26 @@ const { contextBridge, ipcRenderer } = require('electron');
    新增通道时必须同步这张表，否则那个功能会"静默失效"（表现为点了没反应）。 */
 const SEND_WHITELIST = new Set([
   // 曲库恢复：reader 页回报写入端进度 / 收尾
-  'recover-ack'
+  'recover-ack',
+  // 主界面 → 主进程：深色主题切换时同步标题栏三键配色（只传布尔，颜色表在主进程）
+  'set-titlebar-theme',
+  // 桌面迷你小窗：主窗口 → 主进程（开关 / 锁定 / 状态 / 频谱），小窗 → 主进程（按钮动作）
+  'mini-set-open',
+  'mini-set-lock',
+  'mini-state',
+  'mini-viz',
+  'mini-control'
 ]);
 const ON_WHITELIST = new Set([
   // 主进程 → 主界面
   'win-state', 'media-key', 'hotkey-status',
   // 曲库恢复：主进程 → writer 页
-  'recover-to-writer'
+  'recover-to-writer',
+  // 桌面迷你小窗：主进程 → 主窗口（窗口状态）/ 主窗口转发给小窗（状态 / 频谱）/ 主进程 → 主窗口（小窗按钮）
+  'mini-window-state',
+  'mini-state',
+  'mini-viz',
+  'mini-control'
 ]);
 const warnOnce = new Set();
 function reject(kind, channel) {
@@ -80,5 +93,51 @@ contextBridge.exposeInMainWorld('desktop', {
   },
   recoverAck: (payload) => {
     if (SEND_WHITELIST.has('recover-ack')) ipcRenderer.send('recover-ack', payload);
+  },
+  // 标题栏三键配色跟随主题：只允许布尔值，主进程按固定表切换（见 main.js applyTitlebarTheme）
+  setTitlebarTheme: (dark) => {
+    if (!SEND_WHITELIST.has('set-titlebar-theme')) return;
+    ipcRenderer.send('set-titlebar-theme', dark === true);
+  },
+  /* ===== 桌面迷你小窗（歌词 / 频谱悬浮窗）=====
+     所有通道都在上面的白名单里；主窗口用小窗状态/控制通道，小窗用状态监听 + 控制按钮发送。
+     通道名固定、参数收窄（布尔 / 白名单字段由主进程再筛一遍），不放开任意 channel。 */
+  mini: {
+    setOpen: (open) => {
+      if (!SEND_WHITELIST.has('mini-set-open')) return;
+      ipcRenderer.send('mini-set-open', open === true);
+    },
+    setLock: (locked) => {
+      if (!SEND_WHITELIST.has('mini-set-lock')) return;
+      ipcRenderer.send('mini-set-lock', locked === true);
+    },
+    pushState: (state) => {
+      if (!SEND_WHITELIST.has('mini-state')) return;
+      ipcRenderer.send('mini-state', state);
+    },
+    pushViz: (bars) => {
+      if (!SEND_WHITELIST.has('mini-viz')) return;
+      ipcRenderer.send('mini-viz', bars);
+    },
+    control: (action) => {
+      if (!SEND_WHITELIST.has('mini-control')) return;
+      ipcRenderer.send('mini-control', { action: String(action || '') });
+    },
+    onWindowState: (cb) => {
+      if (!ON_WHITELIST.has('mini-window-state') || typeof cb !== 'function') return;
+      ipcRenderer.on('mini-window-state', (_e, data) => cb(data));
+    },
+    onState: (cb) => {
+      if (!ON_WHITELIST.has('mini-state') || typeof cb !== 'function') return;
+      ipcRenderer.on('mini-state', (_e, data) => cb(data));
+    },
+    onViz: (cb) => {
+      if (!ON_WHITELIST.has('mini-viz') || typeof cb !== 'function') return;
+      ipcRenderer.on('mini-viz', (_e, data) => cb(data));
+    },
+    onControl: (cb) => {
+      if (!ON_WHITELIST.has('mini-control') || typeof cb !== 'function') return;
+      ipcRenderer.on('mini-control', (_e, data) => cb(data));
+    }
   }
 });

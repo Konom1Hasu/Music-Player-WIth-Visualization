@@ -46,6 +46,167 @@ const ease = (t: number) => {
   t = THREE.MathUtils.clamp(t, 0, 1);
   return t * t * t * (t * (t * 6 - 15) + 10);
 };
+/* ---- 环境光遮蔽（SSAO）：软化缝隙里的死黑 ----
+   原来的 kernelRadius 0.38–0.44 / maxDistance 0.09 在紧密阵列的卡片缝里叠出大片纯黑，
+   这里收窄采样半径（0.22）与作用距离（0.045），并把遮蔽量按 AO_STRENGTH 打折
+   （SSAO 输出是 1 - occlusion，直接乘到画面上就是压黑；0.78 只留层次，不糊洞）。 */
+const AO_KERNEL_RADIUS = 0.22;
+const AO_MIN_DISTANCE = 0.001;
+const AO_MAX_DISTANCE = 0.045;
+const AO_STRENGTH = 0.78;
+/* ultra 档的 64 采样才按「拉满」处理；high（32 采样 + 景深 + 全量透射）同样算 full */
+const AO_FULL_SAMPLES = 64;
+/* ---- 画质分级：质感做多深由当前渲染档位决定（用户："视性能而决定要不要做深一点"） ----
+   lite     = performance（无 SSAO / 低阴影 / 无景深）：关掉 transmission 全屏透射 pass、
+              压低 clearcoat / envMapIntensity、关掉焦点聚光灯；
+   standard = original：保留透射与铜版层次，聚光灯中档；
+   full     = high / ultra：透射全量、clearcoat / 环境反射拉满、聚光灯全量。
+   判定不按档位名（用户可自定义数值），只看几个真正决定开销的字段。 */
+type DetailTier = "lite" | "standard" | "full";
+function detailTierFor(q: RenderQuality): DetailTier {
+  if (q.aoSamples === 0 && q.depthOfField === 0 && q.transmission < 1) return "lite";
+  if (q.transmission >= 1 && (q.depthOfField > 0 || q.aoSamples >= AO_FULL_SAMPLES))
+    return "full";
+  return "standard";
+}
+function createSoftAoPass(
+  scene: THREE.Scene,
+  camera: THREE.Camera,
+  width: number,
+  height: number,
+  samples: number,
+) {
+  const ao = new SSAOPass(scene, camera, width, height, samples);
+  ao.kernelRadius = AO_KERNEL_RADIUS;
+  ao.minDistance = AO_MIN_DISTANCE;
+  ao.maxDistance = AO_MAX_DISTANCE;
+  /* SSAOShader 原文是 `vec4( vec3( 1.0 - occlusion ), 1.0 )`；先确认命中再替换，
+     命中后置 needsUpdate，确保首次编译读到改过的 shader。 */
+  const occlusionOutput = "vec3( 1.0 - occlusion )";
+  if (ao.ssaoMaterial.fragmentShader.includes(occlusionOutput)) {
+    ao.ssaoMaterial.fragmentShader = ao.ssaoMaterial.fragmentShader.replace(
+      occlusionOutput,
+      `vec3( 1.0 - occlusion * ${AO_STRENGTH.toFixed(2)} )`,
+    );
+    ao.ssaoMaterial.needsUpdate = true;
+  }
+  return ao;
+}
+/* ---- 主题材质色表 ----
+   日间基准在 load() 里逐材质拍快照（保留 lightingLook 带来的差异）；
+   夜间只换颜色/衰减色到「月影」冷夜石板蓝，其余（几何、粗糙度）沿用日间。 */
+type SurfaceLook = {
+  color: THREE.Color;
+  attenuationColor?: THREE.Color;
+  transmission: number;
+  clearcoat: number;
+  clearcoatRoughness: number;
+  envMapIntensity: number;
+};
+type ResolvedLook = SurfaceLook;
+type SurfaceEntry = {
+  high: THREE.MeshPhysicalMaterial;
+  low?: THREE.MeshPhysicalMaterial;
+  dayHigh: SurfaceLook;
+  dayLow?: SurfaceLook;
+};
+const NIGHT_SURFACE_COLORS: Record<
+  string,
+  {
+    high: string;
+    low?: string;
+    highAttenuation?: string;
+    lowAttenuation?: string;
+  }
+> = {
+  /* 夜间「月影」冷夜石板蓝：主体压到 #4c5f76 / #3e4f64 / #304054 档，
+     内部嵌件与标签留 #8aa4c2 / #a8bed6 冷银蓝高光点缀，
+     靠聚光灯拉开明暗层次，不再用整片冷白反光吃掉中间文字。 */
+  Frosted_Polymer: {
+    high: "#4c5f76",
+    low: "#3e4f64",
+    highAttenuation: "#6f8cb0",
+    lowAttenuation: "#3a4f68",
+  },
+  Internal_Ceramic: { high: "#304054" },
+  Printed_Label: { high: "#8aa4c2" },
+  /* 棱线与透光边缘（Ivory_Edges / Optical_Edges / Optical_Glass_Edge）夜间再提亮半档：
+     详情特写里盒体靠它们勾出斜边轮廓，太暗就和深海蓝底糊成一团死黑。 */
+  Ivory_Edges: { high: "#b8cce3", low: "#7d96b3" },
+  Optical_Diffuser: { high: "#3e4f64", low: "#2a3a4e" },
+  Subsurface_Optics: { high: "#3e4f64" },
+  Optical_Edges: { high: "#9db8d8" },
+  Index_Inlay: { high: "#8aa4c2", low: "#8aa4c2" },
+  Optical_Glass_Body: { high: "#3e4f64" },
+  Optical_Glass_Roof: { high: "#4c5f76" },
+  Optical_Glass_Edge: { high: "#b8cce3" },
+  Optical_Bridge_Glass: { high: "#3e4f64" },
+  Titanium_Fasteners: { high: "#8aa4c2", low: "#8aa4c2" },
+};
+function snapshotSurface(mat: THREE.MeshPhysicalMaterial): SurfaceLook {
+  return {
+    color: mat.color.clone(),
+    attenuationColor: mat.attenuationColor
+      ? mat.attenuationColor.clone()
+      : undefined,
+    transmission: mat.transmission,
+    clearcoat: mat.clearcoat,
+    clearcoatRoughness: mat.clearcoatRoughness,
+    envMapIntensity: mat.envMapIntensity,
+  };
+}
+function resolveSurfaceLook(
+  day: SurfaceLook,
+  nightColor: string | undefined,
+  nightAttenuation: string | undefined,
+  night: boolean,
+  tier: DetailTier,
+): ResolvedLook {
+  const lite = tier === "lite";
+  const full = tier === "full";
+  /* 夜间直接取夜景色，日间用构造时拍下的基准色；
+     透射/清漆/环境反射强度只跟画质档位走。 */
+  const color = day.color.clone();
+  if (night && nightColor) color.set(nightColor);
+  let attenuationColor = day.attenuationColor
+    ? day.attenuationColor.clone()
+    : undefined;
+  if (attenuationColor && night && nightAttenuation) {
+    attenuationColor.set(nightAttenuation);
+  }
+  return {
+    color,
+    attenuationColor,
+    // 性能档把透射归零：材质不再进透射队列，整条全屏 transmission pass 直接跳过
+    transmission: day.transmission * (lite ? 0 : 1),
+    clearcoat: Math.min(1, day.clearcoat * (lite ? 0.55 : full ? 1.35 : 1)),
+    clearcoatRoughness: Math.max(
+      0.04,
+      day.clearcoatRoughness * (full ? 0.82 : 1),
+    ),
+    envMapIntensity:
+      day.envMapIntensity * (lite ? 0.7 : full ? 1.5 : 1.1),
+  };
+}
+/* ---- 焦点聚光灯：投向当前选中 / 抽出的那盘磁带 ---- */
+const SPOT_OFFSET = new THREE.Vector3(-2.4, 6.4, 9.6);
+const SPOT_TARGET_OFFSET = new THREE.Vector3(0, 1.86, 0);
+/* 月光聚光：距离目标约 11m、decay 2，60cd 打在目标上约 0.5 的照度，压暗后才能看出勾边 */
+const SPOT_INTENSITY_STANDARD = 60;
+const SPOT_INTENSITY_FULL = 110;
+/* ---- 夜间星空：140 颗固定大小的小点，只随主题显隐 ---- */
+const STAR_COUNT = 140;
+/* ---- 夜间「月影」场景参数常量（与日间基准成对，setTheme 即时切换，不做插值） ---- */
+const THEME_DAY_BG = new THREE.Color("#eae5e1");
+const THEME_NIGHT_BG = new THREE.Color("#07111f");
+const THEME_DAY_FLOOR = new THREE.Color("#d8c9b9");
+const THEME_NIGHT_FLOOR = new THREE.Color("#0b1828");
+const THEME_NIGHT_KEY = new THREE.Color("#cfe0ff");
+const THEME_NIGHT_HEMI_SKY = new THREE.Color("#c6d9f5");
+const THEME_NIGHT_HEMI_GROUND = new THREE.Color("#29405c");
+const THEME_NIGHT_FILL = new THREE.Color("#c8daf7");
+const THEME_DAY_SPOT = new THREE.Color("#ffe3b2");
+const THEME_NIGHT_SPOT = new THREE.Color("#dbe9ff");
 export class ArchiveScene {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
@@ -128,11 +289,39 @@ export class ArchiveScene {
   private rotation = 0;
   private targetRotation = 0;
   private light: THREE.DirectionalLight;
+  private hemi!: THREE.HemisphereLight;
+  private fill!: THREE.DirectionalLight;
+  /* 日间基准（构造完成后拍快照）：切回浅色主题时原样恢复 */
+  private dayExposure = 1.05;
+  private dayEnvironmentIntensity = 0.48;
+  private dayKey = { color: new THREE.Color("#fff7ed"), intensity: 1.4 };
+  private dayHemi = {
+    sky: new THREE.Color("#fffaf5"),
+    ground: new THREE.Color("#b4a18c"),
+    intensity: 0.65,
+  };
+  private dayFill = { color: new THREE.Color("#ffffff"), intensity: 0.6 };
+  private floorMaterial!: THREE.MeshStandardMaterial;
+  /* 焦点聚光灯与目标：跟随 this.model（选中 / 抽出的磁带）平滑移动 */
+  private spot!: THREE.SpotLight;
+  private spotTarget = new THREE.Object3D();
+  private spotSnapped = false;
+  private _spotPos = new THREE.Vector3();
+  private _spotTarget = new THREE.Vector3();
+  /* 夜间星空 */
+  private stars!: THREE.Points;
+  /* 主题 + 画质档位：材质外观由 applyMaterialLook() 统一重算 */
+  private themeDark = false;
+  private materialTier: DetailTier = "standard";
+  private surfaceEntries = new Map<string, SurfaceEntry>();
   private clock = 0;
   private loaded = false;
   private labelCanvas = document.createElement("canvas");
   private labelTexture?: THREE.CanvasTexture;
   private labelMark = new Image();
+  /* 最近一次画到编号铭牌上的曲目序号（0 基）。切换主题重绘铭牌时用它，
+     不能拿 selectedSlot 顶替 —— 槽位是 lane*32+row，和曲目序号不是一回事。 */
+  private labelIndex = 0;
   /* 曲目封面标签：印在正面那块大标签板上（封面方块 + 编号 / 曲名 / 艺术家 / 专辑） */
   private coverCanvas = document.createElement("canvas");
   private coverTexture?: THREE.CanvasTexture;
@@ -207,7 +396,25 @@ export class ArchiveScene {
     }, { signal: this.listeners.signal });
     this.scene.background = new THREE.Color("#eae5e1");
     this.scene.fog = new THREE.Fog("#eae5e1", 22, 47);
-    this.light = createArchiveLighting(this.renderer, this.scene, lightingLook);
+    const lighting = createArchiveLighting(this.renderer, this.scene, lightingLook);
+    this.light = lighting.key;
+    this.hemi = lighting.hemi;
+    this.fill = lighting.fill;
+    this.dayExposure = this.renderer.toneMappingExposure;
+    this.dayEnvironmentIntensity = this.scene.environmentIntensity;
+    this.dayKey = {
+      color: this.light.color.clone(),
+      intensity: this.light.intensity,
+    };
+    this.dayHemi = {
+      sky: this.hemi.color.clone(),
+      ground: this.hemi.groundColor.clone(),
+      intensity: this.hemi.intensity,
+    };
+    this.dayFill = {
+      color: this.fill.color.clone(),
+      intensity: this.fill.intensity,
+    };
     this.light.castShadow = true;
     Object.assign(this.light.shadow.camera, {
       left: -16,
@@ -221,9 +428,13 @@ export class ArchiveScene {
     this.light.shadow.normalBias = lightingLook === "refined" ? 0.018 : 0.035;
     this.light.shadow.bias = lightingLook === "refined" ? -0.00012 : -0.0003;
     this.light.shadow.radius = 4;
+    this.floorMaterial = new THREE.MeshStandardMaterial({
+      color: "#d8c9b9",
+      roughness: 0.95,
+    });
     const floor = new THREE.Mesh(
       new THREE.PlaneGeometry(200, 200),
-      new THREE.MeshStandardMaterial({ color: "#d8c9b9", roughness: 0.95 }),
+      this.floorMaterial,
     );
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = -4.63;
@@ -233,17 +444,31 @@ export class ArchiveScene {
     this.cameraAim.set(-0.5, 1.1, 0.4);
     this.camera.fov = 6.15;
     this.camera.lookAt(this.cameraAim);
+    /* 焦点聚光灯：默认暖白，夜间在 setTheme 里切冷白；强度由画质档位决定 */
+    this.spot = new THREE.SpotLight(
+      "#ffe3b2",
+      0,
+      40,
+      0.34,
+      0.75,
+      2,
+    );
+    this.spot.position.copy(SPOT_OFFSET);
+    this.spot.target = this.spotTarget;
+    this.spot.visible = false;
+    this.scene.add(this.spot);
+    this.scene.add(this.spotTarget);
+    this.stars = this.createStars();
+    this.scene.add(this.stars);
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    const ao = new SSAOPass(
+    const ao = createSoftAoPass(
       this.scene,
       this.camera,
       container.clientWidth,
       container.clientHeight,
+      32,
     );
-    ao.kernelRadius = lightingLook === "refined" ? 0.44 : 0.38;
-    ao.minDistance = 0.001;
-    ao.maxDistance = 0.09;
     this.ao = ao;
     this.aoActive = true;
     this.composer.addPass(ao);
@@ -262,6 +487,203 @@ export class ArchiveScene {
     this.composer.addPass(smaa);
     this.composer.addPass(new OutputPass());
     this.bindPointer();
+  }
+  /* ---------- 夜间星空（140 颗，固定像素大小） ---------- */
+  private createStars() {
+    const positions = new Float32Array(STAR_COUNT * 3);
+    let seed = 20260102;
+    const rand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < STAR_COUNT; i++) {
+      const theta = rand() * Math.PI * 2;
+      const y = 0.05 + rand() * 0.95; // 只铺上半球
+      const ring = Math.sqrt(Math.max(0, 1 - y * y));
+      const radius = 78 + rand() * 42; // 相机 far=300，最远也落在视锥内
+      positions[i * 3] = Math.cos(theta) * ring * radius;
+      positions[i * 3 + 1] = y * radius + 6;
+      positions[i * 3 + 2] = Math.sin(theta) * ring * radius - 12;
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
+    const material = new THREE.PointsMaterial({
+      color: "#dbeaff",
+      size: 1.5,
+      sizeAttenuation: false,
+      opacity: 0.6,
+      transparent: true,
+      depthWrite: false,
+      fog: false,
+      toneMapped: false,
+    });
+    const points = new THREE.Points(geometry, material);
+    points.name = "archive-stars";
+    points.frustumCulled = false;
+    points.visible = false;
+    return points;
+  }
+  /* ---------- 深浅主题：灯光 / 背景 / 雾 / 地面 / 星空 / 材质 ----------
+     夜间 =「月影」深海蓝：底与雾 #07111f、地面 #0b1828、曝光 0.78、环境 0.22、
+     主光冷白 #cfe0ff × 0.62、半球 #c6d9f5/#29405c × 0.3、补光 #c8daf7 × 0.26；
+     材质压成冷夜石板蓝，磁带呈深邃暗蓝带冷色边缘光，靠聚光灯照亮当前焦点盘。
+     星空 + 冷蓝透光材质；日间 = 原样恢复构造时拍下的基准。 */
+  /* 即时切主题（不做过渡）：日间 = 构造时拍下的基准，夜间 =「月影」整套参数。
+     底与雾 #07111f、地面 #0b1828、曝光 0.78、环境 0.22、
+     主光冷白 #cfe0ff × 0.62、半球 #c6d9f5/#29405c × 0.3、补光 #c8daf7 × 0.26、
+     聚光灯 #dbe9ff、星空 0.6 透明度、tint 冷蓝、材质冷灰蓝。 */
+  setTheme(dark: boolean) {
+    if (this.disposed) return;
+    const night = dark === true;
+    this.themeDark = night;
+    this.applyTheme();
+    /* 磁带正面两张 Canvas 贴纸（封面标签板 + 编号铭牌）跟着重绘，
+       否则深色场景里还贴着两张亮纸膏药。铭牌序号用最近一次绘制的曲目号，不用槽位号。 */
+    if (this.loaded) {
+      this.drawLabel(this.labelIndex);
+      this.drawCover();
+    }
+  }
+  /* ---------- 按当前主题即时落地整套场景参数 ---------- */
+  private applyTheme() {
+    if (this.disposed) return;
+    const night = this.themeDark;
+    (this.scene.background as THREE.Color).copy(
+      night ? THEME_NIGHT_BG : THEME_DAY_BG,
+    );
+    (this.scene.fog as THREE.Fog).color.copy(
+      night ? THEME_NIGHT_BG : THEME_DAY_BG,
+    );
+    this.floorMaterial.color.copy(
+      night ? THEME_NIGHT_FLOOR : THEME_DAY_FLOOR,
+    );
+    /* 夜间「月影」曝光和环境光压得更低：石板蓝材质不再整片反白，
+       留冷色主光勾边 + 很薄的半球光兜底，焦点盘靠聚光灯提亮。 */
+    /* 夜间详情提亮（update() 里按 detail 每帧续算）在这里先按当前 detail 落到位，
+       切到夜间时不会先闪一帧阵列基线再被下一帧拉高。 */
+    const lift = night ? ease(this.detail) : 0;
+    this.renderer.toneMappingExposure = night ? 0.78 : this.dayExposure;
+    this.scene.environmentIntensity = night
+      ? 0.22 + 0.16 * lift
+      : this.dayEnvironmentIntensity;
+    this.light.color.copy(night ? THEME_NIGHT_KEY : this.dayKey.color);
+    this.light.intensity = night ? 0.62 : this.dayKey.intensity;
+    this.hemi.color.copy(night ? THEME_NIGHT_HEMI_SKY : this.dayHemi.sky);
+    this.hemi.groundColor.copy(
+      night ? THEME_NIGHT_HEMI_GROUND : this.dayHemi.ground,
+    );
+    this.hemi.intensity = night ? 0.3 + 0.14 * lift : this.dayHemi.intensity;
+    this.fill.color.copy(night ? THEME_NIGHT_FILL : this.dayFill.color);
+    this.fill.intensity = night ? 0.26 + 0.2 * lift : this.dayFill.intensity;
+    this.spot.color.copy(night ? THEME_NIGHT_SPOT : THEME_DAY_SPOT);
+    if (night) {
+      this.appearance.tintLow.value.setRGB(0.2, 0.3, 0.48);
+      this.appearance.tintHigh.value.setRGB(0.85, 0.93, 1.0);
+    } else {
+      this.appearance.tintLow.value.setRGB(0.4, 0.3, 0.2);
+      this.appearance.tintHigh.value.setRGB(1.0, 0.98, 0.94);
+    }
+    const starMat = this.stars.material as THREE.PointsMaterial;
+    starMat.opacity = night ? 0.6 : 0;
+    this.stars.visible = night;
+    this.applyMaterialLook();
+  }
+  /* ---------- 按「当前主题 × 当前画质档位」重算所有磁带材质 ----------
+     调色板（高/低两档，appearance.apply 每帧从这里插值）与已克隆进场景的单体 /
+     回退中卡片一起刷新；透射 0 ↔ 正数切换会让 three 的 program 宏失效，必须 needsUpdate。 */
+  private applyMaterialLook() {
+    if (this.disposed || !this.surfaceEntries.size) return;
+    const tier = this.materialTier;
+    const nightMode = this.themeDark;
+    const assign = (
+      mat: THREE.MeshPhysicalMaterial,
+      look: ResolvedLook,
+    ) => {
+      const hadTransmission = mat.transmission > 0;
+      const hadClearcoat = mat.clearcoat > 0;
+      mat.color.copy(look.color);
+      if (mat.attenuationColor && look.attenuationColor)
+        mat.attenuationColor.copy(look.attenuationColor);
+      mat.transmission = look.transmission;
+      mat.clearcoat = look.clearcoat;
+      mat.clearcoatRoughness = look.clearcoatRoughness;
+      mat.envMapIntensity = look.envMapIntensity;
+      if ((look.transmission > 0) !== hadTransmission) mat.needsUpdate = true;
+      /* clearcoat 0 ↔ 正数同样切换 USE_CLEARCOAT 宏，一并重编译 */
+      if ((look.clearcoat > 0) !== hadClearcoat) mat.needsUpdate = true;
+    };
+    const highLooks = new Map<string, ResolvedLook>();
+    const lowLooks = new Map<string, ResolvedLook>();
+    for (const [name, entry] of this.surfaceEntries) {
+      const night = NIGHT_SURFACE_COLORS[name];
+      const highLook = resolveSurfaceLook(
+        entry.dayHigh,
+        night?.high,
+        night?.highAttenuation,
+        nightMode,
+        tier,
+      );
+      assign(entry.high, highLook);
+      highLooks.set(name, highLook);
+      if (entry.low && entry.dayLow) {
+        const lowLook = resolveSurfaceLook(
+          entry.dayLow,
+          night?.low ?? night?.high,
+          night?.lowAttenuation ?? night?.highAttenuation,
+          nightMode,
+          tier,
+        );
+        assign(entry.low, lowLook);
+        lowLooks.set(name, lowLook);
+      }
+    }
+    const syncGroup = (group: THREE.Object3D) => {
+      group.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return;
+        const name = child.userData.surface as string | undefined;
+        if (!name || !this.surfaceEntries.has(name)) return;
+        const material = child.material;
+        if (!material) return;
+        const look = highLooks.get(name) ?? lowLooks.get(name);
+        if (!look) return;
+        /* 阵列模型里有多 material 的 mesh（userData.surface 一样），逐项刷 */
+        const materials = Array.isArray(material) ? material : [material];
+        for (const m of materials) {
+          if (m) assign(m as THREE.MeshPhysicalMaterial, look);
+        }
+      });
+    };
+    syncGroup(this.model);
+    for (const old of this.outgoing) syncGroup(old.group);
+  }
+  /* 聚光灯强度 / 显隐只跟画质档位走（性能档不点灯，省一次逐像素光照） */
+  private syncSpotLight() {
+    if (!this.spot) return;
+    const wasVisible = this.spot.visible;
+    this.spot.visible = this.materialTier !== "lite" && this.loaded;
+    this.spot.intensity =
+      this.materialTier === "full"
+        ? SPOT_INTENSITY_FULL
+        : this.materialTier === "standard"
+          ? SPOT_INTENSITY_STANDARD
+          : 0;
+    /* 第一次点亮时直接落到目标位置（不从原点飞过去）；只是切强度时保持平滑跟随 */
+    if (this.spot.visible && !wasVisible) this.spotSnapped = false;
+  }
+  private updateSpotlight(dt: number) {
+    if (!this.spot.visible) return;
+    this._spotTarget.copy(this.model.position).add(SPOT_TARGET_OFFSET);
+    this._spotPos.copy(this.model.position).add(SPOT_OFFSET);
+    if (!this.spotSnapped) {
+      this.spot.position.copy(this._spotPos);
+      this.spotTarget.position.copy(this._spotTarget);
+      this.spotSnapped = true;
+    } else {
+      const blend = 1 - Math.exp(-dt * (this.reduced ? 24 : 3.2));
+      this.spot.position.lerp(this._spotPos, blend);
+      this.spotTarget.position.lerp(this._spotTarget, blend);
+    }
+    this.spotTarget.updateMatrixWorld();
   }
   async load(assetUrl = "/assets/archive-cassette.glb") {
     if (this.disposed) return;
@@ -298,6 +720,8 @@ export class ArchiveScene {
         mat.thickness = 0.12;
         mat.roughness = 0.21;
         mat.ior = 1.46;
+        mat.clearcoat = 0.35;
+        mat.clearcoatRoughness = 0.22;
         mat.attenuationColor = new THREE.Color("#eee6df");
         mat.attenuationDistance = 2;
       }
@@ -311,6 +735,9 @@ export class ArchiveScene {
         mat.roughness = 0.31;
         mat.transmission = 0.65;
         mat.thickness = 0.04;
+        mat.ior = 1.46;
+        mat.clearcoat = 0.3;
+        mat.clearcoatRoughness = 0.22;
       }
       if (name === "Optical_Diffuser") {
         mat.color.set("#e2dad4");
@@ -348,6 +775,10 @@ export class ArchiveScene {
           "Optical_Diffuser",
         ].includes(name)
       ) {
+        this.surfaceEntries.set(name, {
+          high: mat,
+          dayHigh: snapshotSurface(mat),
+        });
         this.appearance.register(name, mat);
         continue;
       }
@@ -364,6 +795,8 @@ export class ArchiveScene {
         arrayMat.transparent = false;
         arrayMat.color.set("#fff7ed");
         arrayMat.onBeforeCompile = (shader) => {
+          shader.uniforms.archiveTintLow = this.appearance.tintLow;
+          shader.uniforms.archiveTintHigh = this.appearance.tintHigh;
           shader.vertexShader =
             "varying float vPanelHeight;\n" + shader.vertexShader;
           shader.vertexShader = shader.vertexShader.replace(
@@ -371,15 +804,17 @@ export class ArchiveScene {
             "#include <begin_vertex>\nvPanelHeight = position.y / 3.7;",
           );
           shader.fragmentShader =
-            "varying float vPanelHeight;\n" + shader.fragmentShader;
+            "varying float vPanelHeight;\nuniform vec3 archiveTintLow;\nuniform vec3 archiveTintHigh;\n" +
+            shader.fragmentShader;
           shader.fragmentShader = shader.fragmentShader.replace(
             "#include <color_fragment>",
-            "#include <color_fragment>\ndiffuseColor.rgb *= mix(vec3(0.40, 0.30, 0.20), vec3(1.0, 0.98, 0.94), smoothstep(0.1, 1.0, vPanelHeight));",
+            "#include <color_fragment>\ndiffuseColor.rgb *= mix(archiveTintLow, archiveTintHigh, smoothstep(0.1, 1.0, vPanelHeight));",
           );
         };
         arrayMat.roughness = 0.28;
-        arrayMat.clearcoat = 0.3;
-        arrayMat.clearcoatRoughness = 0.25;
+        arrayMat.clearcoat = 0.32;
+        arrayMat.clearcoatRoughness = 0.22;
+        arrayMat.ior = 1.46;
       }
       if (name === "Optical_Diffuser") arrayMat.color.set("#806447");
       if (name === "Ivory_Edges") {
@@ -392,7 +827,16 @@ export class ArchiveScene {
       if (name === "Index_Inlay") {
         arrayMat.color.set("#e4d6c5");
         arrayMat.metalness = 0.05;
+        arrayMat.clearcoat = 0.22;
+        arrayMat.clearcoatRoughness = 0.24;
+        arrayMat.ior = 1.46;
       }
+      this.surfaceEntries.set(name, {
+        high: mat,
+        low: arrayMat,
+        dayHigh: snapshotSurface(mat),
+        dayLow: snapshotSurface(arrayMat),
+      });
       this.appearance.register(name, mat, arrayMat);
       const inst = new THREE.InstancedMesh(geom, arrayMat, count);
       inst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -447,6 +891,9 @@ export class ArchiveScene {
     this.scene.add(this.model);
     this.model.position.copy(this.positions[this.selectedSlot]);
     this.loaded = true;
+    /* 载入完成后再套一次当前主题 / 画质档位：刚进页面就可能是夜间 + 性能档 */
+    this.applyMaterialLook();
+    this.syncSpotLight();
   }
   dispose() {
     if (this.disposed) return;
@@ -483,6 +930,10 @@ export class ArchiveScene {
     for (const geometry of geometries) geometry.dispose();
     for (const material of materials) material.dispose();
     for (const texture of textures) texture.dispose();
+    /* 星空是 Points，不在上面只认 Mesh 的遍历里；聚光灯自带 dispose */
+    this.stars.geometry.dispose();
+    (this.stars.material as THREE.Material).dispose();
+    this.spot.dispose();
     for (const pass of this.composer.passes) {
       (pass as { dispose?: () => void }).dispose?.();
     }
@@ -611,22 +1062,28 @@ export class ArchiveScene {
     if (this.appliedQuality === key) return;
     this.appliedQuality = key;
     this.quality = quality;
+    /* 质感深浅跟随画质档位（performance → lite，original → standard，high/ultra → full） */
+    const nextTier = detailTierFor(quality);
+    if (nextTier !== this.materialTier) {
+      this.materialTier = nextTier;
+      this.syncSpotLight();
+      this.applyMaterialLook();
+    }
     const aoSamples = quality.aoSamples;
     if (aoSamples > 0) {
       if (!this.aoActive || aoSamples !== this.aoKernelSize) {
         const old = this.ao;
-        const kernelRadius =
-          old?.kernelRadius ?? (this.lightingLook === "refined" ? 0.44 : 0.38);
-        const minDistance = old?.minDistance ?? 0.001;
-        const maxDistance = old?.maxDistance ?? 0.09;
         if (old) {
           this.composer.removePass(old);
           old.dispose();
         }
-        const ao = new SSAOPass(this.scene, this.camera, 1, 1, aoSamples);
-        ao.kernelRadius = kernelRadius;
-        ao.minDistance = minDistance;
-        ao.maxDistance = maxDistance;
+        const ao = createSoftAoPass(
+          this.scene,
+          this.camera,
+          1,
+          1,
+          aoSamples,
+        );
         const renderIndex = this.composer.passes.findIndex(
           (pass) => pass instanceof RenderPass,
         );
@@ -908,19 +1365,41 @@ export class ArchiveScene {
     const W = this.coverCanvas.width;
     const H = this.coverCanvas.height;
     const g = this.coverMeta;
+    /* 夜间「月影」：正面贴纸换成半透深海蓝玻璃卡面（冷白主字 + 月光金编号），
+       四周羽化融进磨砂磁带壳里，不再切出硬邦邦的深黑矩形；日间保持原来的暖纸色不变。 */
+    const night = this.themeDark;
+    const paper = night ? "rgba(14, 26, 44, 0.56)" : "#e6e2d9";
+    const ink = night ? "#e9eef2" : "#171713";
+    const sub = night ? "#9caabd" : "#878476";
+    const accent = night ? "#d9ad7d" : "#171713";
+    const frame = night ? "rgba(176, 204, 232, 0.24)" : "#171713";
+    const hairline = night ? "rgba(176, 204, 232, 0.24)" : "#cdc7bb";
+    const meta = night ? "#9caabd" : "#5a584e";
+    const emptyPaper = night ? "#17263a" : paper;
+    const emptyInk = night ? "#5b7696" : "#9a9487";
+    /* 夜间贴纸内容向内收 8%：文字与框线全部落在四周 4% 羽化带以内的不透明芯里 */
+    const inset = night ? 0.92 : 1;
     c.clearRect(0, 0, W, H);
-    c.fillStyle = "#e6e2d9";
+    c.fillStyle = paper;
     c.fillRect(0, 0, W, H);
-    c.fillStyle = "#171713";
+    c.save();
+    if (night) {
+      c.translate(W / 2, H / 2);
+      c.scale(inset, inset);
+      c.translate(-W / 2, -H / 2);
+    }
+    c.fillStyle = frame;
     c.fillRect(34, 34, W - 68, 6);
     c.fillRect(34, H - 40, W - 68, 6);
+    /* 左上角被标牌（label，约盖住画布左上 x<380、y<206）压住，品牌标题右移进安全区 */
+    c.fillStyle = ink;
     c.font = "bold 54px MiSans";
-    c.fillText("RHINE LAB, LLC.", 46, 120);
-    c.fillStyle = "#878476";
+    c.fillText("RHINE LAB, LLC.", 400, 120);
+    c.fillStyle = sub;
     c.font = "30px MiSans";
-    c.fillText("MUSIC ARCHIVE ／ 曲目标签", 48, 164);
+    c.fillText("MUSIC ARCHIVE ／ 曲目标签", 402, 164);
     const box = { x: 46, y: 214, s: 690 };
-    c.fillStyle = "#cdc7bb";
+    c.fillStyle = hairline;
     c.fillRect(box.x - 6, box.y - 6, box.s + 12, box.s + 12);
     if (this.coverImage) {
       const img = this.coverImage;
@@ -934,7 +1413,9 @@ export class ArchiveScene {
       c.drawImage(img, box.x + (box.s - dw) / 2, box.y + (box.s - dh) / 2, dw, dh);
       c.restore();
     } else {
-      c.fillStyle = "#9a9487";
+      c.fillStyle = emptyPaper;
+      c.fillRect(box.x, box.y, box.s, box.s);
+      c.fillStyle = emptyInk;
       c.font = "bold 200px MiSans";
       c.textAlign = "center";
       c.fillText("♪", box.x + box.s / 2, box.y + box.s / 2 + 70);
@@ -942,25 +1423,67 @@ export class ArchiveScene {
     }
     const tx = box.x + box.s + 56;
     const tw = W - tx - 46;
-    c.fillStyle = "#878476";
+    c.fillStyle = sub;
     c.font = "30px MiSans";
     c.fillText("TRACK", tx, 258);
-    c.fillStyle = "#171713";
+    c.fillStyle = accent;
     c.font = "bold 104px MiSans";
     c.fillText("NO." + g.no, tx, 358);
+    c.fillStyle = ink;
     c.font = "bold 58px MiSans";
     this.wrapText(c, g.title, tx, 456, tw, 68, 2);
-    c.fillStyle = "#5a584e";
+    c.fillStyle = meta;
     c.font = "40px MiSans";
     this.wrapText(c, g.artist, tx, 626, tw, 50, 1);
-    c.fillStyle = "#878476";
+    c.fillStyle = sub;
     c.font = "32px MiSans";
     this.wrapText(c, g.album, tx, 692, tw, 42, 2);
     if (this.labelMark.complete && this.labelMark.naturalWidth) {
-      c.drawImage(this.labelMark, tx, 850, 200, 94);
+      /* 品牌标识是深墨线条的 SVG；夜间卡面是深蓝底，先反色再画，画完立刻恢复上下文 */
+      if (night) {
+        c.save();
+        c.filter = "invert(1) brightness(1.15)";
+        c.drawImage(this.labelMark, tx, 850, 200, 94);
+        c.restore();
+      } else c.drawImage(this.labelMark, tx, 850, 200, 94);
     }
-    this.coverSample = this.sampleCoverBox(c, box);
+    c.restore();
+    const sampleBox = night
+      ? {
+          x: Math.round(W / 2 + (box.x - W / 2) * inset),
+          y: Math.round(H / 2 + (box.y - H / 2) * inset),
+          s: Math.round(box.s * inset),
+        }
+      : box;
+    this.coverSample = this.sampleCoverBox(c, sampleBox);
+    if (night) this.featherSticker(c, W, H);
     if (this.coverTexture) this.coverTexture.needsUpdate = true;
+  }
+  /** 夜间贴纸边缘羽化：四周 4% 从 alpha 1 用 smoothstep 渐隐到 0，边界自然融进磁带壳。 */
+  private featherSticker(c: CanvasRenderingContext2D, W: number, H: number) {
+    const fx = W * 0.04;
+    const fy = H * 0.04;
+    /* destination-in 会按源 alpha 乘掉画布：每次铺满整张画布，只把对应的那条边压淡 */
+    const edges: [number, number, number, number, number, number][] = [
+      [0, 0, 0, H, fy, H],
+      [0, H, 0, 0, fy, H],
+      [0, 0, W, 0, fx, W],
+      [W, 0, 0, 0, fx, W],
+    ];
+    c.save();
+    c.globalCompositeOperation = "destination-in";
+    for (const [x0, y0, x1, y1, f, len] of edges) {
+      const gr = c.createLinearGradient(x0, y0, x1, y1);
+      for (let i = 0; i <= 8; i++) {
+        const u = i / 8;
+        const s = u * u * (3 - 2 * u);
+        gr.addColorStop((f / len) * u, `rgba(0,0,0,${s})`);
+      }
+      gr.addColorStop(1, "rgba(0,0,0,1)");
+      c.fillStyle = gr;
+      c.fillRect(0, 0, W, H);
+    }
+    c.restore();
   }
   /** 取封面方块的平均色（16×16 抽样），既能自检，也不会每帧扫 190 万像素。 */
   private sampleCoverBox(c: CanvasRenderingContext2D, box: { x: number; y: number; s: number }) {
@@ -986,29 +1509,59 @@ export class ArchiveScene {
     }
   }
   private drawLabel(index: number) {
+    this.labelIndex = index;
     if (!this.labelTexture) return;
     const c = this.labelCanvas.getContext("2d")!;
-    c.fillStyle = "#e6e2d9";
-    c.fillRect(0, 0, 1024, 440);
-    c.fillStyle = "#171713";
+    const W = this.labelCanvas.width;
+    const H = this.labelCanvas.height;
+    /* 与 drawCover 同一套日 / 夜配色：夜间半透深海蓝玻璃卡面，冷白主字，编号用月光金 */
+    const night = this.themeDark;
+    const paper = night ? "rgba(14, 26, 44, 0.56)" : "#e6e2d9";
+    const ink = night ? "#e9eef2" : "#171713";
+    const sub = night ? "#9caabd" : "#878476";
+    const accent = night ? "#d9ad7d" : "#171713";
+    const frame = night ? "rgba(176, 204, 232, 0.24)" : "#171713";
+    const hairline = night ? "rgba(176, 204, 232, 0.24)" : "#171713";
+    const badgeBg = night ? "rgba(176, 204, 232, 0.18)" : frame;
+    const badgeInk = night ? "#e9eef2" : "#eee9de";
+    c.clearRect(0, 0, W, H);
+    c.fillStyle = paper;
+    c.fillRect(0, 0, W, H);
+    c.save();
+    if (night) {
+      c.translate(W / 2, H / 2);
+      c.scale(0.92, 0.92);
+      c.translate(-W / 2, -H / 2);
+    }
+    c.fillStyle = frame;
     c.fillRect(12, 12, 1000, 6);
+    c.fillStyle = hairline;
     c.fillRect(12, 419, 1000, 3);
+    c.fillStyle = ink;
     c.font = "bold 81px MiSans";
     c.fillText("RHINE LAB, LLC.", 22, 116);
     c.font = "32px MiSans";
-    c.fillStyle = "#878476";
+    c.fillStyle = sub;
     c.fillText("INTERNAL DATABASE", 25, 174);
-    c.fillStyle = "#171713";
+    c.fillStyle = accent;
     c.font = "bold 130px MiSans";
     c.fillText("NO." + String(index + 1).padStart(3, "0"), 22, 360);
+    c.fillStyle = badgeBg;
     c.fillRect(782, 32, 221, 39);
-    c.fillStyle = "#eee9de";
+    c.fillStyle = badgeInk;
     c.font = "24px MiSans";
     c.fillText("R L / I S", 809, 61);
-    c.fillStyle = "#171713";
+    c.fillStyle = ink;
     c.font = "bold 64px MiSans";
     c.fillText("INFO", 830, 143);
-    c.drawImage(this.labelMark, 790, 242, 210, 98);
+    if (night) {
+      c.save();
+      c.filter = "invert(1) brightness(1.15)";
+      c.drawImage(this.labelMark, 790, 242, 210, 98);
+      c.restore();
+    } else c.drawImage(this.labelMark, 790, 242, 210, 98);
+    c.restore();
+    if (night) this.featherSticker(c, W, H);
     this.labelTexture.needsUpdate = true;
   }
   resize() {
@@ -1356,6 +1909,15 @@ export class ArchiveScene {
       ? cinematic.zoom
       : THREE.MathUtils.lerp(this.detail, cameraTarget, blend);
     const detail = this.detail;
+    /* 夜间详情：磁带抽出到前景后，把环境反射与半球 / 补光柔和提一档，
+       让深海蓝盒体的斜边、棱线与透光层在暗底上仍看得出结构，不再糊成一团死黑。
+       拉回阵列（detail → 0）时自动回落，夜间阵列基线保持 setTheme 里的 0.22 / 0.3 / 0.26。 */
+    if (this.themeDark) {
+      const lift = ease(detail);
+      this.scene.environmentIntensity = 0.22 + 0.16 * lift;
+      this.hemi.intensity = 0.3 + 0.14 * lift;
+      this.fill.intensity = 0.26 + 0.2 * lift;
+    }
     this.decryption.update(dt, detail > .78 && this.lift.value > 3.3, this.reduced,
       cinematic ? shot + 5 : undefined);
     this.appearance.apply(this.model, ease(this.lift.value / 0.4));
@@ -1451,6 +2013,7 @@ export class ArchiveScene {
         this.lift.value,
       chosen.z + entryZ + this.rail.value,
     );
+    this.updateSpotlight(dt);
     // Extraction only changes elevation. Reframing belongs to the camera.
     this.model.rotation.set(
       (this.fieldAt(
@@ -1731,6 +2294,12 @@ export class ArchiveScene {
       pendingPulse: this.pendingPulse ? { ...this.pendingPulse } : null,
       pulses: this.pulses.map((pulse) => ({ ...pulse })),
       referenceTime: Math.round((this.scanTime + 5) * 100) / 100,
+      theme: this.themeDark ? "night" : "day",
+      materialTier: this.materialTier,
+      spotlight: this.spot.visible
+        ? { intensity: this.spot.intensity, color: this.spot.color.getHexString() }
+        : null,
+      stars: this.stars.visible,
       selectedSlot: this.selectedSlot,
       selectedLane: Math.floor(this.selectedSlot / 32),
       selectedCell: { ...this.selectedCell },

@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    构建「音乐播放器」便携版。
+    构建「RhineMeow播放器」便携版。
 
 .DESCRIPTION
     把 app/ 下的应用源码同步到一个完整的 Electron 便携运行时目录，
@@ -9,17 +9,17 @@
 
     运行时的获取顺序：
       1. -RuntimeDir 指定的目录
-      2. 已经构建好的 dist\音乐播放器-win32-x64\
+      2. 已经构建好的 dist\RhineMeow播放器-win32-x64\
       3. 从镜像下载 Electron 发行包并解压
 
 .PARAMETER ElectronVersion
     Electron 版本号，默认 31.7.7。
 
 .PARAMETER RuntimeDir
-    已有的 Electron win32-x64 解压目录（含 electron.exe 或 音乐播放器.exe）。
+    已有的 Electron win32-x64 解压目录（含 electron.exe 或 RhineMeow播放器.exe）。
 
 .PARAMETER OutDir
-    输出目录，默认 dist\音乐播放器-win32-x64。
+    输出目录，默认 dist\RhineMeow播放器-win32-x64。
 
 .PARAMETER Mirror
     Electron 下载镜像前缀。
@@ -48,8 +48,8 @@ $ProgressPreference = 'SilentlyContinue'
 # ---------------------------------------------------------------- 路径
 $Root   = Split-Path -Parent $PSScriptRoot
 $AppDir = Join-Path $Root 'app'
-if (-not $OutDir) { $OutDir = Join-Path $Root 'dist\音乐播放器-win32-x64' }
-$ExeName = '音乐播放器.exe'
+if (-not $OutDir) { $OutDir = Join-Path $Root 'dist\RhineMeow播放器-win32-x64' }
+$ExeName = 'RhineMeow播放器.exe'
 
 function Write-Step($msg) { Write-Host "==> $msg" -ForegroundColor Cyan }
 function Write-Ok($msg)   { Write-Host "    $msg" -ForegroundColor Green }
@@ -104,7 +104,7 @@ function Get-RunningPlayer {
 $busy = @(Get-RunningPlayer $OutDir)
 if ($busy.Count -gt 0) {
     $busyPids = ($busy | ForEach-Object { $_.Id }) -join ', '
-    throw "目标 exe 正被占用，请先关闭音乐播放器再构建（$OutDir，PID: $busyPids）"
+    throw "目标 exe 正被占用，请先关闭 RhineMeow播放器再构建（$OutDir，PID: $busyPids）"
 }
 
 $runtimeReady = (-not $Force) -and (Test-Runtime $OutDir)
@@ -168,10 +168,10 @@ $targetExe = Join-Path $OutDir $ExeName
 if (Test-Path -LiteralPath $rawExe) {
     if (Test-Path -LiteralPath $targetExe) {
         try { Remove-Item -LiteralPath $targetExe -Force }
-        catch { throw "无法删除旧的目标 exe（可能正被占用，请先关闭音乐播放器再构建）：$targetExe；$($_.Exception.Message)" }
+        catch { throw "无法删除旧的目标 exe（可能正被占用，请先关闭 RhineMeow播放器再构建）：$targetExe；$($_.Exception.Message)" }
     }
     try { Rename-Item -LiteralPath $rawExe -NewName $ExeName }
-    catch { throw "electron.exe 改名失败（可能正被占用，请先关闭音乐播放器再构建）：$rawExe；$($_.Exception.Message)" }
+    catch { throw "electron.exe 改名失败（可能正被占用，请先关闭 RhineMeow播放器再构建）：$rawExe；$($_.Exception.Message)" }
     Write-Ok "electron.exe -> $ExeName"
 }
 $defaultApp = Join-Path $OutDir 'resources\default_app.asar'

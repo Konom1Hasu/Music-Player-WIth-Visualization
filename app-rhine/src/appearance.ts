@@ -9,6 +9,11 @@ type Palette = { high: Surface; low?: Surface };
 // on one mesh so transparent shells never overlap during a quality change.
 export class CardAppearance {
   private palettes = new Map<string, Palette>();
+  /* 外壳（Frosted_Polymer）的上下两档渐变色：原先是写死在 GLSL 里的暖色 vec3，
+     现在提到 uniform，阵列材质与单体克隆共用同一对对象 —— 夜间主题在原位改成冷蓝，
+     已编译的 shader 下一帧就生效，不用重建材质。 */
+  readonly tintLow = { value: new THREE.Color(0.4, 0.3, 0.2) };
+  readonly tintHigh = { value: new THREE.Color(1.0, 0.98, 0.94) };
 
   register(name: string, high: Surface, low?: Surface) {
     this.palettes.set(name, { high, low });
@@ -37,6 +42,8 @@ export class CardAppearance {
           "uniform float archiveQuality;\nuniform float archiveClarity;\n" +
           shader.fragmentShader;
         if (name === "Frosted_Polymer") {
+          shader.uniforms.archiveTintLow = this.tintLow;
+          shader.uniforms.archiveTintHigh = this.tintHigh;
           shader.vertexShader =
             "varying float vArchiveHeight;\nvarying vec2 vArchiveProjectedAxis;\n" + shader.vertexShader;
           shader.vertexShader = shader.vertexShader.replace(
@@ -44,7 +51,7 @@ export class CardAppearance {
             "#include <begin_vertex>\nvArchiveHeight = position.y / 3.7;",
           );
           shader.fragmentShader =
-            "varying float vArchiveHeight;\nvarying vec2 vArchiveProjectedAxis;\n" +
+            "varying float vArchiveHeight;\nvarying vec2 vArchiveProjectedAxis;\nuniform vec3 archiveTintLow;\nuniform vec3 archiveTintHigh;\n" +
             glassRevealGLSL +
             shader.fragmentShader;
           shader.vertexShader = shader.vertexShader.replace(
@@ -60,7 +67,7 @@ export class CardAppearance {
           );
           shader.fragmentShader = shader.fragmentShader.replace(
             "#include <color_fragment>",
-            "#include <color_fragment>\ndiffuseColor.rgb *= mix(mix(vec3(0.40, 0.30, 0.20), vec3(1.0, 0.98, 0.94), smoothstep(0.1, 1.0, vArchiveHeight)), vec3(1.0), archiveQuality);",
+            "#include <color_fragment>\ndiffuseColor.rgb *= mix(mix(archiveTintLow, archiveTintHigh, smoothstep(0.1, 1.0, vArchiveHeight)), vec3(1.0), archiveQuality);",
           );
           shader.fragmentShader = shader.fragmentShader.replace(
             "#include <roughnessmap_fragment>",
@@ -104,11 +111,12 @@ export class CardAppearance {
         0.018,
         clarity,
       );
-      mat.transmission = THREE.MathUtils.lerp(
-        baseline("transmission"),
-        0.985,
-        clarity,
-      );
+      /* 性能档把 palette.high.transmission 压到 0（关掉全屏透射 pass）时，
+         这里也必须保持 0，不能被 clarity 重新抬起 transmission。 */
+      mat.transmission =
+        palette.high.transmission > 0
+          ? THREE.MathUtils.lerp(baseline("transmission"), 0.985, clarity)
+          : 0;
       mat.attenuationDistance = THREE.MathUtils.lerp(
         baseline("attenuationDistance"),
         8,

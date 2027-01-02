@@ -153,8 +153,15 @@ export class BootSequence {
       `blur(${s.exitBlur}px) invert(${s.exit * 0.22}) sepia(${s.exit}) saturate(${1 + s.exit * 5}) hue-rotate(${s.exit * 115}deg)`;
     this.opacity(".welcome-panel", s.welcomePanel);
     this.opacity(".welcome-heading", 1);
-    this.el(".welcome-heading").style.color =
-      `rgb(${255 * (1 - s.welcomeInk)} ${255 * (1 - s.welcomeInk)} ${255 * (1 - s.welcomeInk)})`;
+    /* 浅色开屏：平时墨黑（welcomeInk=1）→ 闪白时纯白。
+       深色主题（body.theme-dark）平时亮冷白 #e9eef2，闪白时同样纯白，
+       避免把这行内联颜色写死成深色导致深底深字看不见。 */
+    const ink = s.welcomeInk;
+    this.el(".welcome-heading").style.color = document.body.classList.contains(
+      "theme-dark",
+    )
+      ? `rgb(${255 - 22 * ink} ${255 - 17 * ink} ${255 - 13 * ink})`
+      : `rgb(${255 * (1 - ink)} ${255 * (1 - ink)} ${255 * (1 - ink)})`;
     this.opacity(".welcome-company", s.companyVisible);
     this.el(".welcome-company").style.opacity = String(
       s.companyVisible ? (s.companyMask ? 0.65 : 1) : 0,
