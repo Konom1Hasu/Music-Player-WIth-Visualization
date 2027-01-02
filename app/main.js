@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, powerSaveBlocker, globalShortcut, dialog, shell, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, powerSaveBlocker, globalShortcut, dialog, shell, screen, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -131,6 +131,178 @@ const LIBRARY_AUDIO_DIR = path.join(app.getPath('userData'), 'library', 'audio')
 function ensureLibraryAudio() {
   try { fs.mkdirSync(LIBRARY_AUDIO_DIR, { recursive: true }); } catch (e) { /* ignore */ }
   return LIBRARY_AUDIO_DIR;
+}
+
+/* ================= 曲库音频本地加密（DPAPI + AES-256-GCM） =================
+   背景：<userData>\library\audio 里的 .m4a 是 B 站缓存的固化副本，明文落盘意味着
+   同账号下任何程序、或把这个目录拷走后普通播放器都能原样提取。这里加一层本地
+   静态保护（只防顺手拿走/拷走，不防本机反编译）：
+     · 密钥：32 字节随机 AES-256 密钥。用 Electron safeStorage（Windows 下底层就是
+       DPAPI，绑定当前 Windows 用户）加密成十六进制串后落盘到
+       <library audio>\.key（创建后打隐藏属性）；解出来的密钥只缓存在内存里。
+     · 密文布局：'RMEOWENC1'(9 字节魔数) + IV(12) + GCM authTag(16) + AES-256-GCM 密文。
+       普通播放器双击打不开；文件名/路径保持 <hash>.m4a 不变，IndexedDB 里存的
+       s.localPath 无需迁移（存量曲库零改动）。
+     · safeStorage 不可用（极端无桌面环境）时整套降级为不加密，绝不因此崩溃。
+   所有加解密都在主进程完成，渲染端照旧拿明文字节（read-audio / prepare-bili-audio）。 */
+const LIB_KEY_FILE = path.join(LIBRARY_AUDIO_DIR, '.key');
+const LIB_ENC_MAGIC = Buffer.from('RMEOWENC1', 'latin1');
+const LIB_ENC_IV_LEN = 12;
+const LIB_ENC_TAG_LEN = 16;
+const LIB_ENC_HEAD_LEN = LIB_ENC_MAGIC.length + LIB_ENC_IV_LEN + LIB_ENC_TAG_LEN; // 37
+const LIB_AUDIO_EXT_RE = /\.(m4a|m4s|mp4|mp3|flac|wav|ogg|opus|aac|wma|webm)$/i;
+let libKeyCache = null;   // Buffer(32)；false = 本次进程内加密不可用
+
+function libraryEncryptionAvailable() {
+  try { return !!safeStorage && safeStorage.isEncryptionAvailable(); } catch (e) { return false; }
+}
+/* 取（首次则生成）曲库密钥。拿不到就返回 false —— 调用方据此降级，不抛错。
+   ★ 密钥文件存在但解不开（换了 Windows 账号/配置文件、文件损坏）时绝不覆盖重生成：
+     那会把已有的老密文全变成死数据，宁可整体降级成"不加密/解不开就报错"。 */
+function getLibraryKey() {
+  if (libKeyCache !== null) return libKeyCache;
+  /* safeStorage 不可用不缓存成终态：首调若早于 app ready 还能在下次重试 */
+  if (!libraryEncryptionAvailable()) return false;
+  try {
+    if (fs.existsSync(LIB_KEY_FILE)) {
+      const sealed = fs.readFileSync(LIB_KEY_FILE);
+      const hex = safeStorage.decryptString(sealed);
+      if (!/^[0-9a-f]{64}$/i.test(String(hex || ''))) throw new Error('密钥内容格式不对');
+      libKeyCache = Buffer.from(hex, 'hex');
+      return libKeyCache;
+    }
+    ensureLibraryAudio();
+    const key = crypto.randomBytes(32);
+    const sealed = safeStorage.encryptString(key.toString('hex'));
+    atomicWriteFileSync(LIB_KEY_FILE, sealed);   // 密钥文件也必须原子写，半截 .key 会锁死全部密文
+    markHidden(LIB_KEY_FILE);
+    libKeyCache = key;
+    return libKeyCache;
+  } catch (e) {
+    /* 密钥坏/解不开 → 本进程内降级为不加密并缓存这个结论（别反复撞 DPAPI）：已有密文会在
+       读取时报"解密失败"，而不是被悄悄当成明文。 */
+    try { console.error('[library-crypto] 密钥不可用，本地副本按未加密处理：' + String((e && e.message) || e)); } catch (err) { /* ignore */ }
+    libKeyCache = false;
+    return false;
+  }
+}
+function isLibraryEncrypted(buf) {
+  return Buffer.isBuffer(buf) && buf.length >= LIB_ENC_HEAD_LEN
+    && buf.subarray(0, LIB_ENC_MAGIC.length).equals(LIB_ENC_MAGIC);
+}
+function isLibraryEncryptedFile(p) {
+  try {
+    const fd = fs.openSync(p, 'r');
+    try {
+      if (fs.fstatSync(fd).size < LIB_ENC_HEAD_LEN) return false;   // 与 isLibraryEncrypted 同一判据
+      const head = Buffer.alloc(LIB_ENC_MAGIC.length);
+      const n = fs.readSync(fd, head, 0, head.length, 0);
+      return n === head.length && head.equals(LIB_ENC_MAGIC);
+    } finally { fs.closeSync(fd); }
+  } catch (e) { return false; }
+}
+function isInsideLibraryAudio(p) {
+  if (!p || typeof p !== 'string') return false;
+  try {
+    const lib = path.resolve(LIBRARY_AUDIO_DIR).toLowerCase() + path.sep;
+    return path.resolve(p).toLowerCase().startsWith(lib);
+  } catch (e) { return false; }
+}
+function sha256Hex(buf) { return crypto.createHash('sha256').update(buf).digest('hex'); }
+function encryptLibraryBuffer(buf) {
+  const raw = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+  const key = getLibraryKey();
+  if (!key) return raw;   // 降级：不加密
+  const iv = crypto.randomBytes(LIB_ENC_IV_LEN);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const body = Buffer.concat([cipher.update(raw), cipher.final()]);
+  return Buffer.concat([LIB_ENC_MAGIC, iv, cipher.getAuthTag(), body]);
+}
+function decryptLibraryBuffer(buf) {
+  if (!isLibraryEncrypted(buf)) return buf;   // 明文（未迁移/未加密）原样返回
+  const key = getLibraryKey();
+  if (!key) throw new Error('加密密钥不可用（safeStorage 不可用或密钥文件损坏）');
+  const iv = buf.subarray(LIB_ENC_MAGIC.length, LIB_ENC_MAGIC.length + LIB_ENC_IV_LEN);
+  const tag = buf.subarray(LIB_ENC_MAGIC.length + LIB_ENC_IV_LEN, LIB_ENC_HEAD_LEN);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(buf.subarray(LIB_ENC_HEAD_LEN)), decipher.final()]);
+}
+/* 原子写：先写 <目标>.tmp 再改名覆盖，半截文件永远不会顶替原文件。 */
+function atomicWriteFileSync(dest, buf) {
+  const tmp = dest + '.' + process.pid + '.tmp';   // 唯一临时名：残留的旧 .tmp 不参与改名
+  try {
+    fs.writeFileSync(tmp, buf);
+    fs.renameSync(tmp, dest);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (e2) { /* ignore */ }
+    throw e;
+  }
+}
+/* 已加密文件是否"真能用"：头部对、能解开（GCM 校验过）、解出来不是空的。 */
+function isUsableEncryptedLibraryFile(p) {
+  if (!isLibraryEncryptedFile(p)) return false;
+  try {
+    const plain = decryptLibraryBuffer(fs.readFileSync(p));
+    return plain.length >= 512;   // 与 bili.isSaneAudio 的最短曲目下限一致
+  } catch (e) { return false; }
+}
+/* 把曲库目录里的一份明文就地加密：先验"解回来 SHA256 与原文一致"，再原子替换。
+   任何一步失败都保留原文件并清掉 .tmp；加密不可用时返回 false（调用方决定降级或报错）。 */
+function protectLibraryFile(filePath) {
+  if (!getLibraryKey()) return false;
+  let raw;
+  try { raw = fs.readFileSync(filePath); } catch (e) { return false; }
+  if (isLibraryEncrypted(raw)) return true;
+  let enc;
+  try { enc = encryptLibraryBuffer(raw); } catch (e) { return false; }
+  if (!isLibraryEncrypted(enc)) return false;
+  try {
+    if (sha256Hex(decryptLibraryBuffer(enc)) !== sha256Hex(raw)) return false;
+  } catch (e) { return false; }
+  try {
+    atomicWriteFileSync(filePath, enc);
+  } catch (e) {
+    try { console.error('[library-crypto] 加密写盘失败，保留原文件：' + String((e && e.message) || e)); } catch (err) { /* ignore */ }
+    return false;
+  }
+  return true;
+}
+/* 存量迁移：把 library\audio 下的明文 .m4a 逐个就地加密（已加密/隐藏元数据/.tmp/非音频跳过）。
+   只在启动后跑一次；幂等，失败的文件保持原样，绝不损坏曲库。 */
+function migrateLibraryAudio() {
+  if (!getLibraryKey()) return { ok: false, skipped: 'unavailable', total: 0, migrated: 0, failed: 0 };
+  let names = [];
+  try { names = fs.readdirSync(LIBRARY_AUDIO_DIR); } catch (e) { return { ok: false, skipped: 'no-dir', total: 0, migrated: 0, failed: 0 }; }
+  const stats = { ok: true, total: 0, migrated: 0, failed: 0 };
+  for (const name of names) {
+    if (name.charAt(0) === '.') continue;
+    /* 上次加密写到一半崩掉留下的 <name>.<pid>.tmp：清掉（单实例锁保证没有别的进程在用） */
+    if (/\.\d+\.tmp$/i.test(name)) { try { fs.unlinkSync(path.join(LIBRARY_AUDIO_DIR, name)); } catch (e) { /* ignore */ } continue; }
+    if (/\.tmp$/i.test(name)) continue;
+    if (!LIB_AUDIO_EXT_RE.test(name)) continue;
+    const p = path.join(LIBRARY_AUDIO_DIR, name);
+    let st = null;
+    try { st = fs.statSync(p); } catch (e) { continue; }
+    if (!st.isFile()) continue;
+    stats.total++;
+    if (isLibraryEncryptedFile(p)) continue;    // 已经加密
+    if (protectLibraryFile(p)) stats.migrated++;
+    else stats.failed++;
+  }
+  return stats;
+}
+/* bili-scan 把固化副本直接写进曲库目录（明文），扫完就地加密。失败/不可用不拦导入。 */
+function protectScannedLibraryFiles(items) {
+  if (!getLibraryKey() || !Array.isArray(items)) return;
+  const fileUrlToPath = require('url').fileURLToPath;
+  for (const it of items) {
+    if (!it || !it.kept || !it.path) continue;
+    try {
+      const fp = fileUrlToPath(String(it.path));
+      if (isInsideLibraryAudio(fp)) protectLibraryFile(fp);   // 只碰曲库目录里的文件，绝不误伤用户原始缓存
+    } catch (e) { /* ignore */ }
+  }
 }
 
 let sessionTmpReady = false;
@@ -773,6 +945,15 @@ if (!gotLock) {
     const ok = await createMainWindow();
     if (!ok) return;
     registerMediaHotkeys(); // 全局媒体快捷键（独占全屏游戏里也能用）
+    /* 数据管控：存量曲库明文副本就地加密（延时跑，不拖慢首屏；已加密的只读 9 字节头） */
+    setTimeout(() => {
+      try {
+        const m = migrateLibraryAudio();
+        if (m && m.ok && (m.migrated || m.failed)) {
+          try { console.log('[library-crypto] 曲库加密迁移：共 ' + m.total + ' 个，新加密 ' + m.migrated + ' 个，失败 ' + m.failed + ' 个'); } catch (e0) { /* ignore */ }
+        }
+      } catch (err) { logMainError('曲库加密迁移', err); }
+    }, 1500);
     setTimeout(notifyHotkeyState, 1500);   // 媒体键注册失败就提示备用键（不再静默失效）
     try {
       screen.on('display-removed', ensureMiniVisible);
@@ -1717,6 +1898,9 @@ ipcMain.handle('bili-scan', async (e, presetDir) => {
   }
   try {
     const items = await bili.scan(dir, biliOpts());
+    /* 固化副本落盘即加密：scan 直接把可播放副本写进 LIBRARY_AUDIO_DIR（明文），
+       扫完当场上锁，别让明文在曲库里留着。失败不拦导入 —— 读取端明文/密文都认。 */
+    protectScannedLibraryFiles(items);
     audit('bili-scan', { src: dir, result: 'ok', bytes: items.length });
     return { ok: true, dir: dir, items: items };
   } catch (e) {
@@ -1746,6 +1930,21 @@ ipcMain.handle('prepare-bili-audio', (e, originalPath, force) => {
        （以前给 originalPath，遇到 8.3 短名时会显示一串 KONOMI~1，反而看糊涂。） */
     if (!fs.existsSync(srcPath)) return { error: '原始文件不存在（可能已在 B 站缓存里被删除）：' + srcPath };
     ensureSessionTmp();
+    /* 曲库里的固化副本现在是密文（RMEOWENC1）：若要的"源"本身就在曲库目录里（或是任何
+       已加密音频），解密一份到本次会话临时目录（<hash>.m4a，文件名不变）再返回它的
+       file:// URL；退出时随 SESSION_TMP 一起覆写擦除。 */
+    if (LIB_AUDIO_EXT_RE.test(srcPath) && (isInsideLibraryAudio(srcPath) || isLibraryEncryptedFile(srcPath))) {
+      const target = path.join(SESSION_AUDIO_DIR, path.basename(srcPath));
+      const outExt = (audioExtOf(srcPath).slice(1) || 'm4a');
+      try {
+        const plain = decryptLibraryBuffer(fs.readFileSync(srcPath));
+        atomicWriteFileSync(target, plain);
+        audit('bili-extract', { src: srcPath, bytes: plain.length, ext: outExt, result: 'ok' });
+        return { ok: true, path: target, url: require('url').pathToFileURL(target).href, size: plain.length };
+      } catch (e2) {
+        return { error: '解密本地副本失败：' + String((e2 && e2.message) || e2) };
+      }
+    }
     const out = bili.ensureM4a(srcPath, SESSION_AUDIO_DIR, !!force);
     if (!out) return { error: '生成可播放副本失败' };
     const size = fs.statSync(out).size;
@@ -1771,10 +1970,35 @@ ipcMain.handle('bili-keep', (e, originalPath) => {
     const srcPath = longPath(originalPath);
     if (!fs.existsSync(srcPath)) return { error: '原始文件不存在（可能已在 B 站缓存里被删除）：' + srcPath };
     ensureLibraryAudio();
+    /* 已经固化且已加密的目标：直接复用。bili.ensureM4a 只认明文容器头，会把密文当坏副本
+       删掉重写一遍（徒增一次明文落盘）。文件名规则与 bili.js 的 ensureM4a 保持一致：
+       md5(源路径) 前 16 位 + .m4a。 */
+    const keepDest = path.join(LIBRARY_AUDIO_DIR,
+      crypto.createHash('md5').update(String(srcPath)).digest('hex').slice(0, 16) + '.m4a');
+    if (isUsableEncryptedLibraryFile(keepDest)) {
+      const st0 = fs.statSync(keepDest);
+      audit('bili-keep', { src: srcPath, bytes: st0.size, ext: 'm4a', result: 'ok' });
+      return { ok: true, path: keepDest, url: require('url').pathToFileURL(keepDest).href, size: st0.size, sane: true };
+    }
+    /* ensureM4a 只认明文容器头，目标若是坏密文/旧明文会重建；记一下原本是不是已有明文副本，
+       万一后面加密失败，别把先前就在盘上的明文当"这次新写的"删掉。 */
+    const preExistedPlain = fs.existsSync(keepDest);
     const out = bili.ensureM4a(srcPath, LIBRARY_AUDIO_DIR, false);
     /* ensureM4a 内部已做完整性校验（存在 / 大小 / 容器头），返回 null 即"没拿到可用音频"。
        区分一下原因：源在、但副本做不出来，多半是源损坏或写盘失败。 */
     if (!out) return { error: '生成本地副本失败（源文件可能已损坏，或磁盘写入失败）' };
+    /* 落盘即加密：明文副本一刻都不留在曲库里。加密不可用（safeStorage 不可用）才退回明文；
+       加密失败则删掉这份明文并明确报错，绝不让明文假装"固化成功"。 */
+    if (getLibraryKey() && !protectLibraryFile(out)) {
+      if (preExistedPlain) {
+        /* 盘上原本就有明文副本：留着总比丢了强 —— 读取端明文/密文都认，下次启动迁移会再试 */
+        audit('bili-keep', { src: srcPath, result: 'failed' });
+        return { error: '本地副本加密失败（明文副本已保留，下次启动会重试加密）' };
+      }
+      try { fs.unlinkSync(out); } catch (e2) { /* ignore */ }
+      audit('bili-keep', { src: srcPath, result: 'failed' });
+      return { error: '本地副本加密失败，已放弃本次固化' };
+    }
     const size = fs.statSync(out).size;
     audit('bili-keep', { src: srcPath, bytes: size, ext: 'm4a', result: 'ok' });
     return { ok: true, path: out, url: require('url').pathToFileURL(out).href, size: size, sane: true };
@@ -1790,6 +2014,9 @@ ipcMain.handle('local-audio-info', (e) => {
     ensureLibraryAudio();
     let count = 0, bytes = 0;
     for (const name of fs.readdirSync(LIBRARY_AUDIO_DIR)) {
+      /* .key 等隐藏元数据、.tmp 中间文件与非音频文件都不是"本地副本"，不算占用 */
+      if (name.charAt(0) === '.' || /\.tmp$/i.test(name)) continue;
+      if (!LIB_AUDIO_EXT_RE.test(name)) continue;
       try {
         const st = fs.statSync(path.join(LIBRARY_AUDIO_DIR, name));
         if (st.isFile()) { count++; bytes += st.size; }
@@ -2118,12 +2345,23 @@ ipcMain.handle('read-audio', async (e, p) => {
     const st = await fs.promises.stat(real);
     if (!st.isFile()) return { error: '不是文件：' + p };
     if (st.size > 300 * 1024 * 1024) return { error: '文件过大（>300MB）' };
-    const buf = await fs.promises.readFile(real);
+    const rawBuf = await fs.promises.readFile(real);
+    /* 曲库固化副本是 RMEOWENC1 密文：在内存里解开再交回渲染端（明文不落盘）。 */
+    let buf = rawBuf;
+    let size = st.size;
+    if (isLibraryEncrypted(rawBuf)) {
+      try {
+        buf = decryptLibraryBuffer(rawBuf);
+        size = buf.length;
+      } catch (e3) {
+        return { error: '本地副本解密失败：' + String((e3 && e3.message) || e3) };
+      }
+    }
     const mime = ext === '.m4a' || ext === '.m4s' || ext === '.mp4' ? 'audio/mp4'
       : (ext === '.flac' ? 'audio/flac'
         : (ext === '.wav' ? 'audio/wav'
           : (ext === '.ogg' || ext === '.opus' ? 'audio/ogg' : 'audio/mpeg')));
-    return { bytes: buf, mime: mime, size: st.size };
+    return { bytes: buf, mime: mime, size: size };
   } catch (e2) {
     return { error: String((e2 && e2.message) || e2) };
   }
