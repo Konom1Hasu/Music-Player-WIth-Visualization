@@ -128,14 +128,18 @@ function applyState(patch: Partial<MiniState> | null | undefined) {
 }
 
 /* ================= 迷你频谱（无歌词时） =================
-   数据是主可视化的轻量副本（主窗已用 SelfMusic 引擎做完起落/平滑，再下采样成
-   64 根发过来）；这边只做很轻的跟随插值，避免双重平滑把干脆的起伏拖糊。
+   和播放条 #p-spectrum 同一套长相：52 根 2px 超细竖条、不画粗柱、不加顶帽小圆点、
+   不用渐变 —— 高度与透明度按 paintTicks 的比例缩放贴合小窗高度，横向从左到右
+   铺满整个小窗（缝宽随窗宽自适应，竖条本身恒为 2px 不加粗）。
+   数据是主可视化的轻量副本（主窗已用 SelfMusic 引擎做完起落/平滑，再按 52 组
+   均值下采样发过来，与 paintTicks 同一套取样）；这边只做很轻的跟随插值，
+   避免双重平滑把干脆的起伏拖糊。
    主窗口在有歌词 / 暂停时停发；没收到新数据（或播放态为假）时
-   柱子平滑回落到一条极细的呼吸基线，不空转。 */
-const VIZ_BARS = 64;
+   柱子平滑落回和播放栏静息态一样的 2px 短线（透明度 0.34），不空转。 */
+const VIZ_BARS = 52;
+const VIZ_BAR_W = 2;
 const vizTarget = new Float32Array(VIZ_BARS);
 const vizCur = new Float32Array(VIZ_BARS);
-const vizCaps = new Float32Array(VIZ_BARS);
 let vizLastMessageAt = 0;
 
 function onViz(bars: unknown) {
@@ -162,31 +166,10 @@ function resizeCanvas(): { w: number; h: number; dpr: number } {
   return { w, h, dpr };
 }
 
-interface VizPalette {
-  base: string;
-  mid: string;
-  top: string;
-  cap: string;
-  capGlow: string;
-  baseline: string;
-}
-
-const VIZ_PALETTE_DARK: VizPalette = {
-  base: "rgba(217, 173, 125, 0.20)",
-  mid: "rgba(228, 190, 140, 0.62)",
-  top: "rgba(248, 232, 208, 0.95)",
-  cap: "rgba(255, 244, 226, 0.95)",
-  capGlow: "rgba(240, 205, 150, 0.55)",
-  baseline: "rgba(233, 238, 242, 0.42)",
-};
-const VIZ_PALETTE_LIGHT: VizPalette = {
-  base: "rgba(150, 116, 72, 0.22)",
-  mid: "rgba(138, 100, 56, 0.55)",
-  top: "rgba(74, 56, 34, 0.90)",
-  cap: "rgba(190, 146, 86, 0.95)",
-  capGlow: "rgba(190, 146, 86, 0.45)",
-  baseline: "rgba(35, 39, 34, 0.40)",
-};
+/* 竖条颜色 = 播放条 --p-strong（浅色 #252820 / 暗色 #e9eef2），透明度逐根按 paintTicks 的
+   0.34 + v * 0.66 走（透明画布上纯色 fillRect 的 globalAlpha 和 CSS opacity 观感一致） */
+const VIZ_BAR_COLOR_LIGHT = "rgb(37, 40, 32)";
+const VIZ_BAR_COLOR_DARK = "rgb(233, 238, 242)";
 
 let lastFrameAt = 0;
 let vizRaf = 0;
@@ -222,65 +205,31 @@ function drawViz(now: number, dt: number) {
      保留干脆的涨落（旧值回落时间常数 1/6.5≈154ms，等于二次平滑把回落拖糊） */
   const kUp = 1 - Math.exp(-60 * dt);
   const kDown = 1 - Math.exp(-30 * dt);
-  let maxCur = 0;
   for (let i = 0; i < VIZ_BARS; i++) {
     const t = vizTarget[i];
     vizCur[i] += (t - vizCur[i]) * (t > vizCur[i] ? kUp : kDown);
     if (vizCur[i] < 0.004) vizCur[i] = 0;
-    if (vizCur[i] >= vizCaps[i]) vizCaps[i] = vizCur[i];
-    else vizCaps[i] = Math.max(0, vizCaps[i] - dt * 0.85);
-    if (vizCur[i] > maxCur) maxCur = vizCur[i];
   }
 
-  const pal = state.dark ? VIZ_PALETTE_DARK : VIZ_PALETTE_LIGHT;
-  /* 64 根细柱：按等间距节拍铺满可用宽度，柱宽占 ~66%、缝占 ~34%，
-     小窗 ~590px 时每根约 6px、缝约 3px，再窄也保底 1px 缝，不糊成一团；
-     节拍下限 2px 只在极窄窗生效（小窗最小宽 340px，实际节拍 ≥4.6px） */
-  const padX = Math.max(6, w * 0.015);
-  const pitch = Math.max(2, (w - padX * 2) / VIZ_BARS);
-  const gap = Math.max(1, pitch * 0.34);
-  const bw = Math.max(1, pitch - gap);
-  const baseY = h - 2;
-  const maxH = Math.max(8, h - 10);
-
-  if (stale && maxCur < 0.02) {
-    /* 暂停 / 静音：只剩一条极细的呼吸基线 */
-    const breath = 0.28 + 0.22 * Math.sin(now / 1400);
-    ctx.globalAlpha = Math.max(0.08, Math.min(0.55, breath));
-    ctx.fillStyle = pal.baseline;
-    ctx.beginPath();
-    ctx.roundRect(padX, baseY - 1.2, w - padX * 2, 1.2, 0.6);
-    ctx.fill();
-    ctx.globalAlpha = 1;
-    return;
-  }
-
+  /* 52 根 2px 细竖条从左到右铺满小窗：左右只留 2px 贴边，间距按窗宽均分
+     （首根贴左、末根贴右；竖条宽度恒为 2px 不随窗宽变粗，缝宽自适应，
+     窄窗最小 340px 时缝仍有 ~3px，不会糊成一团） */
+  const padX = 2;
+  const span = Math.max(0, w - padX * 2 - VIZ_BAR_W);
+  const pitch = VIZ_BARS > 1 ? span / (VIZ_BARS - 1) : 0;
+  const baseY = h - 1;
+  const maxH = Math.max(2, h - 3);
+  ctx.fillStyle = state.dark ? VIZ_BAR_COLOR_DARK : VIZ_BAR_COLOR_LIGHT;
   for (let i = 0; i < VIZ_BARS; i++) {
-    const x = padX + i * (bw + gap);
-    const v = Math.max(0.016, vizCur[i]);
-    const bh = Math.max(2.4, v * maxH);
-    const top = baseY - bh;
-    const g = ctx.createLinearGradient(0, top, 0, baseY);
-    g.addColorStop(0, pal.top);
-    g.addColorStop(0.55, pal.mid);
-    g.addColorStop(1, pal.base);
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    const r = Math.min(bw * 0.42, 2.2);
-    ctx.roundRect(x, top, bw, bh, [r, r, 1, 1]);
-    ctx.fill();
-    /* 顶部微光小帽：峰值稳稳悬在柱顶上方一点点 */
-    if (vizCaps[i] > 0.03) {
-      const cy = baseY - Math.min(maxH, vizCaps[i] * maxH) - 3.2;
-      ctx.fillStyle = pal.cap;
-      ctx.shadowColor = pal.capGlow;
-      ctx.shadowBlur = 6;
-      ctx.beginPath();
-      ctx.arc(x + bw / 2, cy, Math.min(bw * 0.5, Math.max(0.9, Math.min(1.6, bw * 0.2))), 0, Math.PI * 2);
-      ctx.fill();
-      ctx.shadowBlur = 0;
-    }
+    const v = Math.max(0, Math.min(1, vizCur[i]));
+    /* 照 paintTicks 的公式缩放：height = max(2, 2 + v * 24)（26px 满高）、opacity = 0.34 + v * 0.66；
+       这里把 24px 的行程按小窗画布高度放大（-2 是那截固定的 2px 底线，不随高度变） */
+    const bh = Math.max(2, Math.round(2 + v * (maxH - 2)));
+    const x = Math.round(padX + i * pitch);
+    ctx.globalAlpha = 0.34 + v * 0.66;
+    ctx.fillRect(x, baseY - bh, VIZ_BAR_W, bh);
   }
+  ctx.globalAlpha = 1;
 }
 
 /* ================= 按钮 ================= */

@@ -220,20 +220,29 @@ function fadeOutCurve(t: number): number {
 function fadeInCurve(t: number): number {
   return Math.pow(Math.sin((t * Math.PI) / 2), 0.92);
 }
-type FadeState = { idx: number; start: number; dur: number };
+type FadeState = { idx: number; start: number; dur: number; level: number };
 let fadeOut: FadeState | null = null;
 let fadeIn: FadeState | null = null;
 let pendingFadeIn: { idx: number; dur: number; at: number } | null = null;
-let fadeRaf = 0;
+/* ★ 淡变节拍走 setTimeout（16ms），不挂 requestAnimationFrame：
+   主窗最小化 / 被游戏全屏盖住（系统判为 occluded）时 rAF 可能整段不回调 ——
+   backgroundThrottling:false 管的是定时器节流，不保证合成器还在出帧。
+   以前 fadeStep 挂在 rAF 上，一最小化节拍就断在半路：新通道永远停在 0、旧通道留在满音量，
+   小窗切歌看着就是「点了延迟 / 没切过去」，淡入淡出也跟着「偶尔失效」。
+   定时器只要页面还活着就会走，窗口可不可见都一样；而且和主窗频谱的 16ms 分析节拍同频。 */
+let fadeTimer: ReturnType<typeof setTimeout> | null = null;
+const FADE_TICK_MS = 16;
 /** 某条通道此刻应有的包络（0..1）。音频图重接 / 改主音量时用它还原当前状态 */
 function envelopeOf(idx: number, now: number): number {
   if (fadeOut && fadeOut.idx === idx) {
+    /* 新通道还没真开播（异步源加载中）：旧通道先保持原样，等 play 再和淡入一起起跑 */
+    if (pendingFadeIn) return fadeOut.level;
     const t = Math.min(1, Math.max(0, (now - fadeOut.start) / fadeOut.dur));
-    return fadeOutCurve(t);
+    return fadeOut.level * fadeOutCurve(t);
   }
   if (fadeIn && fadeIn.idx === idx) {
     const t = Math.min(1, Math.max(0, (now - fadeIn.start) / fadeIn.dur));
-    return fadeInCurve(t);
+    return fadeIn.level * fadeInCurve(t);
   }
   if (pendingFadeIn && pendingFadeIn.idx === idx) return 0;
   return idx === activeIdx ? 1 : 0;
@@ -329,20 +338,38 @@ function startPendingFadeIn() {
   const p = pendingFadeIn;
   pendingFadeIn = null;
   if (p.idx !== activeIdx) return; // 通道已经又换过了，这次淡入作废
-  fadeIn = { idx: p.idx, start: performance.now(), dur: Math.max(1, p.dur) };
+  const now = performance.now();
+  fadeIn = { idx: p.idx, start: now, dur: Math.max(1, p.dur), level: 1 };
+  /* 旧通道的淡出从这一刻才真正起跑：新歌什么时候出声，淡出就什么时候跟着它一起走。
+     异步源（.ncm / B 站 / readAudio）加载慢时就不会旧歌早早淡没、新歌还没声 */
+  if (fadeOut && fadeOut.idx !== p.idx) fadeOut.start = now;
   kickFade();
 }
 function kickFade() {
-  if (!fadeRaf && (fadeOut || fadeIn || pendingFadeIn)) fadeRaf = requestAnimationFrame(fadeStep);
+  if (fadeTimer === null && (fadeOut || fadeIn || pendingFadeIn)) fadeTimer = setTimeout(fadeStep, FADE_TICK_MS);
+}
+function stopFadeTimer() {
+  if (fadeTimer !== null) {
+    clearTimeout(fadeTimer);
+    fadeTimer = null;
+  }
 }
 function fadeStep() {
-  fadeRaf = 0;
+  fadeTimer = null;
   const now = performance.now();
-  /* 兜底：新通道迟迟没开始播（异步源失败等）别把它永久压在 0，超时直接拉满 */
-  if (pendingFadeIn && now - pendingFadeIn.at >= pendingFadeIn.dur + 1500) startPendingFadeIn();
-  if (fadeOut) {
+  /* 兜底：新通道迟迟没开播（异步源加载很慢 / 播放被拒）。已经开播就照常起淡入；
+     还停着就整体收尾 —— 绝不把增益提前拉满等它以后一出声就炸，也不让旧通道一直悬着 */
+  if (pendingFadeIn && now - pendingFadeIn.at >= pendingFadeIn.dur + 1500) {
+    if (!audio.paused) startPendingFadeIn();
+    else {
+      settleCrossfade();
+      return;
+    }
+  }
+  /* 等新通道开播期间旧通道原地保持不动：淡出必须和淡入同步起跑 */
+  if (fadeOut && !pendingFadeIn) {
     const t = Math.min(1, Math.max(0, (now - fadeOut.start) / fadeOut.dur));
-    setChannelEnvelope(fadeOut.idx, fadeOutCurve(t));
+    setChannelEnvelope(fadeOut.idx, fadeOut.level * fadeOutCurve(t));
     if (t >= 1) {
       const idx = fadeOut.idx;
       fadeOut = null;
@@ -351,13 +378,13 @@ function fadeStep() {
   }
   if (fadeIn) {
     const t = Math.min(1, Math.max(0, (now - fadeIn.start) / fadeIn.dur));
-    setChannelEnvelope(fadeIn.idx, fadeInCurve(t));
+    setChannelEnvelope(fadeIn.idx, fadeIn.level * fadeInCurve(t));
     if (t >= 1) {
       setChannelEnvelope(fadeIn.idx, 1);
       fadeIn = null;
     }
   }
-  if (fadeOut || fadeIn || pendingFadeIn) fadeRaf = requestAnimationFrame(fadeStep);
+  if (fadeOut || fadeIn || pendingFadeIn) fadeTimer = setTimeout(fadeStep, FADE_TICK_MS);
 }
 /** 立刻收尾：停掉淡出通道、把主通道恢复到满增益、清掉待淡入（暂停 / 拖动 / 硬切时用） */
 function settleCrossfade() {
@@ -365,32 +392,31 @@ function settleCrossfade() {
   pendingFadeIn = null;
   fadeIn = null;
   fadeOut = null;
-  if (fadeRaf) {
-    cancelAnimationFrame(fadeRaf);
-    fadeRaf = 0;
-  }
+  stopFadeTimer();
   if (outIdx >= 0) hardStopChannel(outIdx);
   setChannelEnvelope(activeIdx, 1);
 }
 /** 换到另一条通道开始叠音：旧通道留在原地渐弱，新通道增益归零等它的 play 事件再淡入。
     快速连点切歌时，目标通道（= 上一次还没淡完的那条）立刻停掉 —— 最多两条同时出声。 */
 function beginCrossfadeSwitch(durMs: number) {
-  if (fadeRaf) {
-    cancelAnimationFrame(fadeRaf);
-    fadeRaf = 0;
-  }
+  const now = performance.now();
+  const from = activeIdx;
+  const to = 1 - activeIdx;
+  /* 旧通道此刻的真实包络水平（上一轮淡入可能还没走完）：从它起淡，
+     别先把音量猛跳到满格再往下降，也别直接一刀切 */
+  const fromLevel = Math.max(0, Math.min(1, envelopeOf(from, now)));
+  stopFadeTimer();
   pendingFadeIn = null;
   fadeIn = null;
   fadeOut = null;
-  const from = activeIdx;
-  const to = 1 - activeIdx;
   hardStopChannel(to);
   activeIdx = to;
   audio = channels[to].el;
   const dur = Math.max(1, durMs);
   setChannelEnvelope(to, 0);
-  fadeOut = { idx: from, start: performance.now(), dur };
-  pendingFadeIn = { idx: to, dur, at: performance.now() };
+  setChannelEnvelope(from, fromLevel);
+  fadeOut = { idx: from, start: now, dur, level: fromLevel };
+  pendingFadeIn = { idx: to, dur, at: now };
   kickFade();
 }
 /** 手动切歌能不能叠音：开着淡入淡出、正在出声、切到的是另一首、且元素里真有音源 */
@@ -1565,6 +1591,9 @@ function selectSong(id: string, autoplay = false, keepCrossfade = false) {
   currentId = id;
   const s = songs.find((x) => x.id === id);
   if (!s) return;
+  /* 小窗状态立刻推：新歌名 / 播放态 / 歌词壳子先到位，不等音频和歌词异步加载 */
+  stepMiniLyric();
+  pushMiniState();
   invalidatePrefetch();   // 换了歌，上一轮的预取结论作废
   loadSongAudio(s, autoplay);
   spectrum?.resetPeaks();
@@ -1670,6 +1699,21 @@ export function togglePlay() {
   }
   const s = currentSong();
   if (!s) return;
+  /* 叠音途中（旧通道还在响 / 新通道等 play 淡入）：这一声「播放暂停」就是暂停 ——
+     立刻把整段过渡收干净。必须排在 loadedId 判据前面：异步新歌加载中 loadedId 还空着，
+     不先拦就会被当成「还没装载」又去重新起播一遍 */
+  if (!audio.paused || pendingFadeIn || fadeOut) {
+    const wasPlaying = !audio.paused;
+    if (wasPlaying) audio.pause();
+    /* pause 事件是异步派发的：不等它，当场就把还在淡出的旧通道停掉、增益归位 */
+    settleCrossfade();
+    if (!wasPlaying) {
+      /* 新通道还没开播、旧通道在响的「等淡入」半截态：收完尾要把暂停态同步到界面/小窗 */
+      savePlayhead();
+      renderNow();
+    }
+    return;
+  }
   /* ★ 启动时"恢复上次在听的那一首"只把界面填出来 —— `currentId` 有了，但 `loadedId`
      还是 null（音频没装进 <audio>）。以前这里直接 audio.play()，等于对着空元素喊播放：
      一声不响，用户必须先点列表里的**别的**一首（走 playAt → 真的加载）才能播 ——
@@ -1679,8 +1723,7 @@ export function togglePlay() {
     playAt(currentIndex());
     return;
   }
-  if (audio.paused) audio.play().catch(() => {});
-  else audio.pause();
+  audio.play().catch(() => {});
 }
 export function playNext() {
   // 「下一首播放」队列优先
@@ -4379,6 +4422,13 @@ bindActive("playing", () => {
   if (audio.currentTime >= Math.max(1, pendingSeek - 1)) pendingSeek = 0;
 });
 bindActive("play", () => {
+  /* 切歌 / 设备变化时 AudioContext 可能被系统挂起：先兜一下 resume，
+     别让整段声音卡在 suspended 的图上 */
+  try {
+    if (actx && actx.state !== "running") void actx.resume().catch(() => {});
+  } catch {
+    /* ignore */
+  }
   /* 叠音切歌的新通道一开播就开始从 0 渐强（play 事件比 playing 早、且必定触发） */
   startPendingFadeIn();
   renderNow();
@@ -4702,8 +4752,9 @@ export function refreshCoverAccent(force = false) {
      · pushMiniState：曲目 / 播放态 / 当前歌词行 / 译文 / 深浅主题 变了就把精简快照
        经主进程转发给小窗（快照不变不重发）；
      · 频谱：只在 小窗打开 && 当前歌没有歌词 && 正在播放 时，把主可视化的实时柱高
-       （spectrum.levels / miniBars，同一套 SelfMusic 引擎算法）峰值下采样成 64 根
-       （~30fps）发 mini-viz；有歌词 / 暂停 / 关窗立刻停表，不空耗性能；
+       （spectrum.levels / miniBars，同一套 SelfMusic 引擎算法）按 52 组均值下采样
+       （与播放条 #p-spectrum 的 paintTicks 同一套取样，~30fps）发 mini-viz；
+       有歌词 / 暂停 / 关窗立刻停表，不空耗性能；
      · 小窗按钮发回的 mini-control 在这里转成 上一首 / 播放暂停 / 下一首。 */
 interface MiniStateSnapshot {
   title: string;
@@ -4728,14 +4779,16 @@ let miniLyricCursor = 0;
 let miniLyricId = "";
 let miniVizTimer: number | null = null;
 let miniVizFreq: Uint8Array<ArrayBuffer> | null = null;
-const MINI_VIZ_BARS = 64;
+/* 与播放条 #p-spectrum 的 52 格刻度保持一致：小窗频谱就是同一份 52 根细竖条 */
+const MINI_VIZ_BARS = 52;
 
 function buildMiniState(): MiniStateSnapshot {
   const s = currentSong();
   return {
     title: s ? s.title : "",
     artist: s ? s.artist : "",
-    playing: !audio.paused,
+    /* 叠音途中（新通道等淡入 / 正在交叉淡变）旧通道还在出声，界面必须算「正在播放」 */
+    playing: !audio.paused || Boolean(fadeOut || pendingFadeIn || fadeIn),
     hasLyrics: miniHasLyrics,
     lyric: miniHasLyrics ? miniLyricTxt : "",
     trans: miniHasLyrics ? miniLyricTrans : "",
@@ -4759,9 +4812,33 @@ function pushMiniState(force = false) {
 }
 
 /** 小窗专用歌词游标：跟着正在播放的那一首走 */
+/* 小窗的「有效歌词」判定（只影响小窗，主详情页歌词面板照旧全量显示）：
+   有些歌的歌词文件只有一句「纯音乐，请欣赏」、寥寥几句人声采样，或者整篇是制作人名单 ——
+   小窗里显示这种就是干瞪眼，不如直接切频谱。规则：
+   ① 剔空行、纯标点 / 音乐符号行；② 剔占位语；③ 剔职员表（作词/作曲…、Lyrics:/Composed:…）；
+   剩下真正的唱词不足 4 行 → 判为没有有效歌词（hasLyrics = false）。 */
+const MINI_LYRIC_PLACEHOLDER =
+  /纯音乐|純音樂|请欣赏|請欣賞|没有填词|沒有填詞|没有歌词|沒有歌詞|无歌词|無歌詞|instrumental|pure\s*music/i;
+const MINI_LYRIC_CREDIT =
+  /^\s*(?:作词|作詞|作曲|编曲|編曲|混音|母带|母帶|制作|製作|出品|策划|策劃|监制|監製|和声|和聲|录音|錄音|吉他|贝斯|貝斯|钢琴|鋼琴|弦乐|弦樂|lyrics|composed|arranged|produced|mixed|mastered|vocal|vocals|music|words|composer|arranger|producer|recording|mixing|mastering)\s*[:：]/i;
+function miniHasEffectiveLyrics(lines: LyricLine[]): boolean {
+  let sung = 0;
+  for (const ln of lines) {
+    const txt = String(ln.txt || "").trim();
+    if (!txt) continue;
+    /* 没有任何文字 / 数字的纯标点、音乐符号行 */
+    if (!/[\p{L}\p{N}]/u.test(txt)) continue;
+    if (MINI_LYRIC_PLACEHOLDER.test(txt)) continue;
+    if (MINI_LYRIC_CREDIT.test(txt)) continue;
+    if (++sung >= 4) return true;
+  }
+  return false;
+}
 function stepMiniLyric() {
   const s = currentSong();
-  const lines = lrcLines(s);
+  const allLines = lrcLines(s);
+  /* 占位语 / 制作人名单 / 人声采样（<4 句）在小窗里当没歌词处理 → 直接走频谱 */
+  const lines = miniHasEffectiveLyrics(allLines) ? allLines : [];
   const id = s ? s.id : "";
   if (id !== miniLyricId) {
     miniLyricId = id;
@@ -4819,30 +4896,29 @@ function syncMiniViz() {
 function sampleMiniViz(): number[] {
   const N = MINI_VIZ_BARS;
   const out = new Array<number>(N).fill(0);
-  /* 小窗频谱 = 主可视化的轻量副本：直接吃主频谱引擎喂出的 96 根柱高
-     （miniBars 与 spectrum.applyExternalBars 同源，已做完对数频段 / v17 起落 /
-     肩部平滑 / 左顶压制 / 次级峰），峰值下采样到 N 根即可，不再自己算 FFT。
-     主详情画布在跑时优先取 spectrum.levels（显示层插值后的同一份数据）；
-     主窗最小化 / 重画停了以后 curBars 不再推进（advance 在 render 里），
-     这时退回同一份引擎输出的 miniBars，保证小窗不会读到冻结值。 */
+  /* 小窗频谱 = 播放条 #p-spectrum 的同一个副本：取样算法与 paintTicks 完全一致 ——
+     把引擎喂出的 96 根柱高按 N 组取均值（floor(i*step)..max(from+1, floor((i+1)*step))，
+     再 clamp 到 0..1）。主详情画布在跑（vizRaf 非 0）时优先取 spectrum.levels
+     （显示层插值后的同一份数据）；主窗最小化 / 重画停了以后 curBars 不再推进
+     （advance 只在 render 里），这时退回同一份引擎输出的 miniBars，免得读到冻结值。 */
   const src = spectrum && vizRaf && spectrum.levels.length ? spectrum.levels : miniBars;
   if (src && src.length) {
     const step = src.length / N;
     let peak = 0;
     for (let i = 0; i < N; i++) {
-      const a = Math.floor(i * step);
-      const b = Math.max(a + 1, Math.min(src.length, Math.floor((i + 1) * step)));
-      let v = 0;
-      for (let k = a; k < b; k++) if (src[k] > v) v = src[k];
-      const c = Math.max(0, Math.min(1, v));
-      out[i] = Math.round(c * 1000) / 1000;
-      if (c > peak) peak = c;
+      const from = Math.floor(i * step);
+      const to = Math.max(from + 1, Math.floor((i + 1) * step));
+      let sum = 0;
+      for (let b = from; b < to && b < src.length; b++) sum += src[b];
+      const v = Math.min(1, Math.max(0, sum / (to - from)));
+      out[i] = Math.round(v * 1000) / 1000;
+      if (v > peak) peak = v;
     }
     if (peak > 0) return out;
     out.fill(0);
   }
   /* 兜底：主可视化数据源还没有任何有效值（长度 0 或全 0，例如 PCM 解码等待中）时，
-     退回 analyser 原始对数 64 段取样，至少让小窗跟着声音动起来 */
+     退回 analyser 原始对数 52 段取样，至少让小窗跟着声音动起来 */
   const an = analyserNode;
   if (an) {
     if (!miniVizFreq || miniVizFreq.length !== an.frequencyBinCount) {
